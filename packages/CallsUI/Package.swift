@@ -12,6 +12,7 @@ let deps: [(String, String)] = [
     ("MediaPlayerCore", "../MediaPlayerCore"),
     ("LottiePlayer", "../LottiePlayer"),
     ("OnDeviceSpeech", "../OnDeviceSpeech"),
+    ("PlatformServices", "../PlatformServices"),
     ("TelegramCallsCore", "../TelegramCallsCore"),
     ("PrivateCallScreen", "../PrivateCallScreen"),
     ("CallVideoLayer", "../CallVideoLayer"),
