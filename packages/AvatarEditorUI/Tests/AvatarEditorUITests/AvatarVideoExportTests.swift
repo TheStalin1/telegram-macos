@@ -1,4 +1,6 @@
 import AVFoundation
+import PlatformServices
+import LoomAppKit
 import LoomGeometry
 import XCTest
 @testable import AvatarEditorUI
@@ -34,15 +36,30 @@ final class AvatarVideoExportTests: XCTestCase {
 
         let asset = AVURLAsset(url: movie)
         XCTAssertEqual(asset.duration.seconds, 1, accuracy: 0.001)
-        let prepared = try XCTUnwrap(prepareEditedAvatarVideo(asset))
-        XCTAssertEqual(prepared.composition.duration.seconds, 0.2, accuracy: 0.001)
-        XCTAssertTrue(prepared.composition.tracks(withMediaType: .audio).isEmpty)
+        let prepared = try XCTUnwrap(MacPlatform.makePlatformServices().videoEditingSource(url: movie))
+        XCTAssertEqual(prepared.duration, 0.2, accuracy: 0.001)
+        let composition = try XCTUnwrap(prepared.composition(size: prepared.naturalSize, transform: prepared.preferredTransform))
+        let pictureAsset = try XCTUnwrap(composition.macPreview?.asset)
+        XCTAssertTrue(pictureAsset.tracks(withMediaType: .audio).isEmpty)
     }
 
     func testWriterCompletesOnceWithSequenceDuration() throws {
         let url = try writeVideo()
         defer { try? FileManager.default.removeItem(at: url) }
-        XCTAssertEqual(AVURLAsset(url: url).duration.seconds, 0.2, accuracy: 0.001)
+        let asset = AVURLAsset(url: url)
+        XCTAssertEqual(asset.duration.seconds, 0.2, accuracy: 0.001)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        for index in 0..<6 {
+            let frame = try generator.copyCGImage(at: CMTime(value: Int64(index), timescale: 30), actualTime: nil)
+            XCTAssertEqual(frame.width, 640)
+            XCTAssertEqual(frame.height, 640)
+            let rgba = try XCTUnwrap(PlatformImage(frame).pixels(width: 1, height: 1, colorSpace: .sRGB)?.premultipliedRGBA)
+            for channel in rgba.prefix(3) {
+                XCTAssertEqual(Int(channel), index.isMultiple(of: 2) ? 255 : 0, accuracy: 12)
+            }
+        }
     }
 
     func testEditedAvatarVideoGeometryMatchesCoreGraphicsWhenRotatedAndClipped() throws {
@@ -90,15 +107,17 @@ final class AvatarVideoExportTests: XCTestCase {
 
     private func writeVideo() throws -> URL {
         var sequence = try XCTUnwrap(AvatarVideoFrameSequence(startFrame: 3, endFrame: 15, fps: 60))
-        let export = try AvatarVideoExport(codec: AVVideoCodecType.h264.rawValue)
+        let export = try AvatarVideoExport(codec: AVVideoCodecType.h264.rawValue, platform: MacPlatform.makePlatformServices())
+        let white = try XCTUnwrap(PlatformImage(width: 640, height: 640, pixels: .init(premultipliedRGBA: Data(repeating: 255, count: 640 * 640 * 4))))
+        var blackBytes = Data(count: 640 * 640 * 4)
+        for i in stride(from: 3, to: blackBytes.count, by: 4) { blackBytes[i] = 255 }
+        let black = try XCTUnwrap(PlatformImage(width: 640, height: 640, pixels: .init(premultipliedRGBA: blackBytes)))
         let completed = expectation(description: "completed")
         completed.assertForOverFulfill = true
         var path: String?
         export.start(queue: DispatchQueue(label: "avatar-export-test"), isCancelled: { false }, next: {
             guard let sample = sequence.next() else { return .finished(sequence.duration) }
-            var buffer: CVPixelBuffer?
-            CVPixelBufferCreate(nil, 640, 640, kCVPixelFormatType_32BGRA, nil, &buffer)
-            return buffer.map { .frame($0, sample.time) } ?? .failed
+            return .frame(sample.time.ticks.isMultiple(of: 2) ? white : black, sample.time)
         }, completed: {
             path = $0
             completed.fulfill()
