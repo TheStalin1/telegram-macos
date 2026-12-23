@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreAudio
+import PlatformMacSystem
 import PlatformServices
 
 extension AVCaptureDevice: @retroactive PlatformCaptureInput {
@@ -156,5 +157,154 @@ enum MacAudioObject {
         size = count * UInt32(MemoryLayout<UInt32>.size)
         AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices)
         return devices
+    }
+}
+
+final class MacMicrophone: PlatformMicrophone {
+    private let permissions: PlatformCapturePermissions
+    private let hardware = DispatchQueue(label: "org.telegram.microphone.hal")
+
+    init(permissions: PlatformCapturePermissions) { self.permissions = permissions }
+
+    func open(deviceUID: String?, on queue: DispatchQueue, receive: @escaping (PlatformMicrophoneEvent) -> Void) throws -> PlatformObservation {
+        let session = Capture(deviceUID, hardware, PlatformMicrophoneDelivery(on: queue, receive: receive))
+        switch permissions.status(of: .audio) {
+        case .denied: throw PlatformMicrophoneError.permissionDenied
+        case .granted: try hardware.sync { try session.start() }
+        case .undetermined:
+            permissions.request(.audio) { granted in
+                self.hardware.async {
+                    guard !session.closed else { return }
+                    guard granted else { return session.finish(.failed(.permissionDenied)) }
+                    do { try session.start() } catch { session.finish(.failed(error as? PlatformMicrophoneError ?? .unavailable)) }
+                }
+            }
+        }
+        return PlatformBlockObservation { session.cancel() }
+    }
+
+    private final class Capture {
+        let uid: String?, hardware: DispatchQueue, delivery: PlatformMicrophoneDelivery
+        private(set) var closed = false
+        private var unit: AUAudioUnit?
+        private var timer: DispatchSourceTimer?
+        private var buffers: MacMicrophoneBuffers?
+        private var sampleRate = 0
+        private var listeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+
+        init(_ uid: String?, _ hardware: DispatchQueue, _ delivery: PlatformMicrophoneDelivery) {
+            (self.uid, self.hardware, self.delivery) = (uid, hardware, delivery)
+        }
+
+        private var device: AudioDeviceID? {
+            if let uid { return MacAudioObject.allDevices().first { MacAudioObject.uniqueID($0) == uid } }
+            return MacAudioObject.defaultDevice(kAudioHardwarePropertyDefaultInputDevice)
+        }
+
+        private static func rate(_ id: AudioDeviceID) -> Double? {
+            var address = MacAudioObject.address(kAudioDevicePropertyNominalSampleRate)
+            var rate = 0.0, size = UInt32(MemoryLayout<Double>.size)
+            guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &rate) == noErr,
+                  size == MemoryLayout<Double>.size, rate.isFinite, (1...768_000).contains(rate) else { return nil }
+            var alive: UInt32 = 0
+            address = MacAudioObject.address(kAudioDevicePropertyDeviceIsAlive)
+            size = UInt32(MemoryLayout.size(ofValue: alive))
+            guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &alive) == noErr, alive != 0 else { return nil }
+            return rate
+        }
+
+        func start() throws {
+            guard let id = device, let rate = Self.rate(id) else { throw PlatformMicrophoneError.deviceLost }
+            do {
+                let description = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
+                    componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+                let au = try AUAudioUnit(componentDescription: description)
+                unit = au
+                au.isOutputEnabled = false
+                au.isInputEnabled = true
+                try au.setDeviceID(id)
+                guard au.canPerformInput else { throw PlatformMicrophoneError.unavailable }
+                au.isInputEnabled = true
+                guard au.isInputEnabled else { throw PlatformMicrophoneError.unavailable }
+                guard au.outputBusses.count > 1, let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false) else { throw PlatformMicrophoneError.unavailable }
+                try au.outputBusses[1].setFormat(format)
+                try au.allocateRenderResources()
+                guard let buffers = MacMicrophoneBuffers(capacity: au.maximumFramesToRender) else { throw PlatformMicrophoneError.unavailable }
+                self.buffers = buffers
+                sampleRate = Int(rate.rounded())
+                au.inputHandler = buffers.handler(render: au.renderBlock)
+                let routeCheck: () -> Void = { [weak self] in self?.checkRoute(id: id, rate: rate) }
+                let timer = DispatchSource.makeTimerSource(queue: hardware)
+                timer.setEventHandler { [weak self] in
+                    guard let self, !closed else { return }
+                    drain()
+                    if buffers.failed {
+                        routeCheck()
+                        if !closed { finish(.failed(.unavailable)) }
+                    }
+                }
+                timer.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
+                self.timer = timer
+                timer.resume()
+                let system = AudioObjectID(kAudioObjectSystemObject)
+                try watch(system, kAudioHardwarePropertyDevices, routeCheck)
+                if uid == nil { try watch(system, kAudioHardwarePropertyDefaultInputDevice, routeCheck) }
+                try watch(id, kAudioDevicePropertyNominalSampleRate, routeCheck)
+                try watch(id, kAudioDevicePropertyDeviceIsAlive, routeCheck)
+                try au.startHardware()
+                routeCheck()
+            } catch {
+                tearDown()
+                throw error as? PlatformMicrophoneError ?? PlatformMicrophoneError.unavailable
+            }
+        }
+
+        private func checkRoute(id: AudioDeviceID, rate: Double) {
+            guard !closed else { return }
+            guard let current = device, let currentRate = Self.rate(current) else { return finish(.failed(.deviceLost)) }
+            if current != id || currentRate != rate { finish(.routeChanged) }
+        }
+
+        private func watch(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector, _ changed: @escaping () -> Void) throws {
+            var address = MacAudioObject.address(selector)
+            let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
+            guard AudioObjectAddPropertyListenerBlock(id, &address, hardware, block) == noErr else { throw PlatformMicrophoneError.unavailable }
+            listeners.append((id, address, block))
+        }
+
+        private func drain() {
+            guard let buffers else { return }
+            for _ in 0..<32 {
+                guard let bytes = buffers.takeSamples() else { break }
+                delivery.send(.samples(.init(bytes: bytes, sampleRate: sampleRate)))
+            }
+        }
+
+        private func tearDown(flush: Bool = false) {
+            timer?.cancel()
+            timer = nil
+            for (id, var address, block) in listeners { AudioObjectRemovePropertyListenerBlock(id, &address, hardware, block) }
+            listeners.removeAll()
+            if let unit {
+                unit.stopHardware()
+                if flush { drain() }
+                unit.inputHandler = nil
+                if unit.renderResourcesAllocated { unit.deallocateRenderResources() }
+            }
+            unit = nil
+            buffers = nil
+        }
+
+        func finish(_ event: PlatformMicrophoneEvent) {
+            guard !closed else { return }
+            closed = true
+            tearDown(flush: true)
+            delivery.send(event)
+        }
+
+        func cancel() {
+            delivery.cancel()
+            hardware.async { self.closed = true; self.tearDown() }
+        }
     }
 }
