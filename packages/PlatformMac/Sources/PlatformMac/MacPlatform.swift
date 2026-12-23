@@ -27,6 +27,7 @@ public final class MacPlatform: NSObject, PlatformServicing, PlatformServicesPro
     public let sharing: PlatformSharing = MacSharing()
     public let mediaControls: PlatformMediaControls = MacMediaControls()
     public let capturePermissions: PlatformCapturePermissions = MacCapturePermissions()
+    public let microphone: PlatformMicrophone = MacMicrophone(permissions: MacCapturePermissions())
     public let captureProtection: PlatformCaptureProtection = MacCaptureProtection()
     public let captureDevices: PlatformCaptureDevices = MacCaptureDevices()
     public let location: PlatformLocation = MacLocation()
@@ -56,6 +57,12 @@ public final class MacPlatform: NSObject, PlatformServicing, PlatformServicesPro
     public func makeExternalVideoPlayer() -> PlatformExternalVideoPlayer? { MacExternalVideoPlayer() }
     public func makeMapView(accessibilityLabel: String) -> PlatformMapView? { LocationPickerMap(accessibilityLabel: accessibilityLabel) }
     public func makeAACEncoder(_ configuration: PlatformAACEncoderConfiguration) -> PlatformAACEncoder? { MacAACEncoder(configuration: configuration) }
+
+    public func makeVideoEncoder(_ configuration: PlatformVideoEncoderConfiguration, output: URL) -> PlatformVideoEncoder? {
+        PlatformVideoEncoderRun(output: output) { try MacVideoEncoderSink(configuration: configuration, output: $0) }
+    }
+
+    public func videoEditingSource(url: URL) -> PlatformVideoEditingSource? { MacVideoEditingSource(url: url) }
 
     public func paymentPage(_ setup: PlatformPaymentPageSetup) -> PlatformPaymentPage? { PaymentWebControl(setup) }
 

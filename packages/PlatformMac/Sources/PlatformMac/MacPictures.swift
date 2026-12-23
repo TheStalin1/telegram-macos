@@ -248,3 +248,161 @@ public final class MacVideoCompositor: NSObject, AVVideoCompositing {
         request.finish(withComposedVideoFrame: output)
     }
 }
+
+final class MacVideoEditingSource: PlatformVideoEditingSource {
+    private let holder: AVURLAsset
+    private let asset: AVMutableComposition
+    private let track: AVMutableCompositionTrack
+    private let item: AVPlayerItem
+    private let player: AVPlayer
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+
+    init?(url: URL) {
+        let holder = AVURLAsset(url: url)
+        guard let source = holder.tracks(withMediaType: .video).first,
+              source.timeRange.duration.isNumeric, source.timeRange.duration > .zero else { return nil }
+        let asset = AVMutableComposition()
+        guard let track = asset.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
+        do {
+            try track.insertTimeRange(source.timeRange, of: source, at: .zero)
+        } catch {
+            return nil
+        }
+        track.preferredTransform = source.preferredTransform
+        self.holder = holder
+        self.asset = asset
+        self.track = track
+        item = AVPlayerItem(asset: asset)
+        player = AVPlayer(playerItem: item)
+    }
+
+    var duration: Double { asset.duration.seconds }
+    var naturalSize: CGSize { track.naturalSize }
+    var preferredTransform: AffineTransform {
+        let t = track.preferredTransform
+        return AffineTransform(m11: t.a, m12: t.b, m21: t.c, m22: t.d, tX: t.tx, tY: t.ty)
+    }
+
+    func composition(size: CGSize, transform: AffineTransform) -> PlatformVideoEditComposition? {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+        let made = AVMutableVideoComposition()
+        made.renderSize = size
+        made.frameDuration = CMTime(value: 1, timescale: 30)
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        layer.setTransform(CGAffineTransform(a: transform.m11, b: transform.m12, c: transform.m21, d: transform.m22, tx: transform.tX, ty: transform.tY), at: .zero)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: asset.duration)
+        instruction.layerInstructions = [layer]
+        made.instructions = [instruction]
+        return MacVideoEditComposition(asset: asset, composition: made)
+    }
+
+    func preparePlayback(composition: PlatformVideoEditComposition) {
+        if let value = composition as? MacVideoEditComposition, value.asset === asset {
+            item.videoComposition = value.composition
+        }
+    }
+
+    func playbackLayer() -> AVPlayerLayer {
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspectFill
+        return layer
+    }
+
+    func seek(to time: PlatformVideoTime, end: PlatformVideoTime) {
+        stop()
+        item.forwardPlaybackEndTime = CMTime(value: end.ticks, timescale: end.timescale)
+        player.seek(to: CMTime(value: time.ticks, timescale: time.timescale), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func play(progress: @escaping (Double) -> Void, ended: @escaping () -> Void) {
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.032, preferredTimescale: 1_000_000_000), queue: .main) { time in
+            if time.isNumeric { progress(time.seconds) }
+        }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { _ in ended() }
+        player.play()
+    }
+
+    func stop() {
+        player.pause()
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+    }
+
+    deinit { stop() }
+}
+
+private final class MacVideoEditComposition: PlatformVideoEditComposition {
+    let asset: AVComposition
+    let composition: AVVideoComposition
+
+    init(asset: AVComposition, composition: AVVideoComposition) {
+        self.asset = asset
+        self.composition = composition
+    }
+
+    func thumbnail(at time: PlatformVideoTime, maximumSize: CGSize) -> PlatformImage? {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.maximumSize = maximumSize
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        generator.videoComposition = composition
+        let image = try? generator.copyCGImage(at: CMTime(value: time.ticks, timescale: time.timescale), actualTime: nil)
+        return image.map { PlatformImage($0) }
+    }
+
+    func export(to url: URL, from start: PlatformVideoTime, to end: PlatformVideoTime, maximumBytes: Int64) -> PlatformVideoAssetExport? {
+        guard start.isValid, end.isValid, start.precedes(end),
+              let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetMediumQuality),
+              session.supportedFileTypes.contains(.mp4) else { return nil }
+        session.outputFileType = .mp4
+        session.shouldOptimizeForNetworkUse = true
+        session.outputURL = url
+        session.videoComposition = composition
+        session.timeRange = CMTimeRange(start: CMTime(value: start.ticks, timescale: start.timescale), end: CMTime(value: end.ticks, timescale: end.timescale))
+        if #available(macOS 10.14, *) { session.fileLengthLimit = maximumBytes }
+        return MacVideoAssetExport(session: session, output: url)
+    }
+}
+
+private final class MacVideoAssetExport: PlatformVideoAssetExport {
+    private let session: AVAssetExportSession
+    private let output: URL
+
+    init(session: AVAssetExportSession, output: URL) {
+        self.session = session
+        self.output = output
+    }
+
+    var progress: Float { session.progress }
+
+    func start(completed: @escaping (Double?) -> Void) {
+        session.exportAsynchronously { [session, output] in
+            guard session.status == .completed, session.error == nil else { return completed(nil) }
+            let asset = AVURLAsset(url: output)
+            let duration = asset.duration.seconds
+            completed(duration.isFinite && duration > 0 && !asset.tracks(withMediaType: .video).isEmpty ? duration : nil)
+        }
+    }
+
+    func cancel() { session.cancelExport() }
+}
+
+public extension PlatformVideoEditingSource {
+    var macPreviewLayer: AVPlayerLayer? { (self as? MacVideoEditingSource)?.playbackLayer() }
+}
+
+public extension PlatformVideoEditComposition {
+    var macPreview: (asset: AVComposition, composition: AVVideoComposition)? {
+        guard let source = self as? MacVideoEditComposition else { return nil }
+        return (source.asset, source.composition)
+    }
+}

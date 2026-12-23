@@ -230,3 +230,83 @@ final class MacStoryCameraRecorder: NSObject, PlatformCameraVideoRecorder, AVCap
         take.remove()
     }
 }
+
+final class MacVideoEncoderSink: PlatformVideoEncoderSink {
+    private let writer: AVAssetWriter
+    private let input: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private var observation: NSKeyValueObservation?
+    private let width: Int
+    private let height: Int
+
+    init(configuration: PlatformVideoEncoderConfiguration, output: URL) throws {
+        guard (1...PlatformVideoFrame.maximumEdge).contains(configuration.width),
+              (1...PlatformVideoFrame.maximumEdge).contains(configuration.height) else {
+            throw NSError(domain: "PlatformVideoEncoder", code: 1)
+        }
+        self.width = configuration.width
+        self.height = configuration.height
+        writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+        var settings: [String: Any] = [
+            AVVideoWidthKey: configuration.width, AVVideoHeightKey: configuration.height, AVVideoCodecKey: configuration.codec
+        ]
+        var compression: [String: Any] = [:]
+        if let bitRate = configuration.averageBitRate { compression[AVVideoAverageBitRateKey] = bitRate }
+        if let interval = configuration.maximumKeyFrameInterval { compression[AVVideoMaxKeyFrameIntervalKey] = interval }
+        if !compression.isEmpty { settings[AVVideoCompressionPropertiesKey] = compression }
+        guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw NSError(domain: "PlatformVideoEncoder", code: 1) }
+        input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        guard writer.canAdd(input) else { throw NSError(domain: "PlatformVideoEncoder", code: 1) }
+        writer.add(input)
+    }
+
+    var ready: Bool { input.isReadyForMoreMediaData }
+
+    func start() -> Bool {
+        guard writer.startWriting(), writer.status == .writing else { return false }
+        writer.startSession(atSourceTime: .zero)
+        return true
+    }
+
+    var state: PlatformVideoWriterState {
+        switch writer.status {
+        case .writing: return .writing
+        case .completed: return .completed
+        case .failed, .cancelled: return .failed
+        default: return .inactive
+        }
+    }
+
+    func observe(queue: DispatchQueue, changed: @escaping () -> Void) {
+        observation = writer.observe(\.status, options: [.new]) { _, _ in
+            queue.async { changed() }
+        }
+        guard state == .writing else { changed(); return }
+        input.requestMediaDataWhenReady(on: queue, using: changed)
+    }
+
+    func append(_ image: PlatformImage, at time: PlatformVideoTime) -> Bool {
+        guard writer.status == .writing, image.width == width, image.height == height,
+              let buffer = image.opaquePixelBuffer else { return false }
+        return adaptor.append(buffer, withPresentationTime: CMTime(value: time.ticks, timescale: time.timescale))
+    }
+
+    func finish(at time: PlatformVideoTime, queue: DispatchQueue, completed: @escaping (Bool) -> Void) {
+        input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: time.ticks, timescale: time.timescale))
+        writer.finishWriting { [weak self] in
+            queue.async {
+                guard let self else { return }
+                completed(self.writer.status == .completed && self.writer.error == nil)
+            }
+        }
+    }
+
+    func stop(cancelled: Bool) {
+        observation = nil
+        if cancelled && writer.status == .writing { writer.cancelWriting() }
+    }
+
+    deinit { stop(cancelled: true) }
+}
