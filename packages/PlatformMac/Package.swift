@@ -90,6 +90,7 @@ let package = Package(
         .testTarget(
             name: "PlatformMacTests",
             dependencies: [
+                "PlatformMacSystem",
                 "PlatformLoom",
                 "PlatformMac",
                 .product(name: "LoomUIShared", package: "Loom"),
