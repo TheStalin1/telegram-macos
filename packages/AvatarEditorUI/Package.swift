@@ -6,14 +6,16 @@ import PackageDescription
 let package = Package(
     name: "AvatarEditorUI",
     products: [.library(name: "AvatarEditorUI", targets: ["AvatarEditorUI"])],
+    dependencies: [.package(name: "PlatformServices", path: "../PlatformServices")],
     targets: [
-        .target(name: "AvatarEditorUI", path: "Sources/AvatarEditorUI/FrameSequence"),
+        .target(name: "AvatarEditorUI", dependencies: [.product(name: "PlatformServices", package: "PlatformServices")], path: "Sources/AvatarEditorUI/FrameSequence"),
         .testTarget(name: "AvatarEditorUITests", dependencies: ["AvatarEditorUI"], path: "Tests/AvatarEditorUITests/FrameSequence"),
     ]
 )
 #else
 let deps: [(String, String)] = [
     ("SharedCore", "../SharedCore"),
+    ("PlatformServices", "../PlatformServices"),
     ("InputDataUI", "../InputDataUI"),
     ("LoomAppKit", "../LoomAppKit"),
     ("TelegramUtils", "../TelegramUtils"),
