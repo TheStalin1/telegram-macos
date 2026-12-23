@@ -2,6 +2,7 @@ import Foundation
 import SwiftSignalKit
 @testable import MediaRecorder
 import OnDeviceSpeech
+import PlatformServices
 import XCTest
 
 final class AudioRecorderPausedBufferTests: XCTestCase {
@@ -16,9 +17,7 @@ final class AudioRecorderPausedBufferTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: path) }
 
         let context = ManagedAudioRecorderContext(queue: Queue.mainQueue(), micLevel: micLevel, recordingState: recordingState, liveUploading: nil, dataItem: DataItem(path: path))
-        var disposals = 0
-        context.processCapturedPCM(copy: { XCTFail("Paused capture copied PCM"); return [0, 0] }, dispose: { disposals += 1 })
-        XCTAssertEqual(disposals, 1)
+        context.processCapturedPCM(.init(bytes: Data(repeating: 1, count: 1920), sampleRate: 48000))
 
         XCTAssertFalse(states.contains { state in
             if case .recording = state {
