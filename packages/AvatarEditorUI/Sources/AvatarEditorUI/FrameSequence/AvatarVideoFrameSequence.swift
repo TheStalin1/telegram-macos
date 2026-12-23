@@ -1,7 +1,6 @@
-struct AvatarVideoTime: Equatable {
-    let ticks: Int64
-    let timescale: Int32
-}
+import PlatformServices
+
+typealias AvatarVideoTime = PlatformVideoTime
 
 struct AvatarVideoFrameSequence {
     let startFrame: Int32
