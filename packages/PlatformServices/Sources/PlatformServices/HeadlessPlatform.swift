@@ -13,6 +13,7 @@ final class HeadlessPlatform: PlatformServicing {
     let filePanels: PlatformFilePanels
     let sharing: PlatformSharing = HeadlessFilePanels()
     let mediaControls: PlatformMediaControls = MemoryMediaControls()
+    let microphone: PlatformMicrophone
     let capturePermissions: PlatformCapturePermissions = HeadlessCapturePermissions()
     let location: PlatformLocation = HeadlessLocation()
     let userVerification: PlatformUserVerification = HeadlessUserVerification()
@@ -29,7 +30,8 @@ final class HeadlessPlatform: PlatformServicing {
 
     init(windows: HeadlessWindows = HeadlessWindows(), isolatedHelpers: IsolatedBackend = HeadlessIsolatedHelpers(), speech: PlatformSpeech = HeadlessSpeech(), webViews: PlatformWebViews? = nil,
          workspace: PlatformWorkspace? = nil, pasteboard: PlatformPasteboard? = nil, screens: PlatformScreens? = nil,
-         notifications: PlatformNotifications? = nil, filePanels: PlatformFilePanels? = nil, appearance: PlatformAppearanceSource? = nil, input: PlatformInput? = nil) {
+         notifications: PlatformNotifications? = nil, filePanels: PlatformFilePanels? = nil, appearance: PlatformAppearanceSource? = nil, input: PlatformInput? = nil, microphone: PlatformMicrophone? = nil) {
+        self.microphone = microphone ?? UnavailableMicrophone()
         self.workspace = workspace ?? HeadlessWorkspace()
         self.pasteboard = pasteboard ?? MemoryPasteboard()
         self.screens = screens ?? HeadlessScreens()

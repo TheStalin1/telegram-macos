@@ -21,6 +21,7 @@ public protocol PlatformServicing: AnyObject {
     var capturePermissions: PlatformCapturePermissions { get }
     var captureProtection: PlatformCaptureProtection { get }
     var captureDevices: PlatformCaptureDevices { get }
+    var microphone: PlatformMicrophone { get }
     var location: PlatformLocation { get }
     var userVerification: PlatformUserVerification { get }
     var application: PlatformApplication { get }
@@ -105,6 +106,7 @@ public extension PlatformServicing {
 
     func paymentPage(_ setup: PlatformPaymentPageSetup) -> PlatformPaymentPage? { nil }
     var captureDevices: PlatformCaptureDevices { UnavailableCaptureDevices() }
+    var microphone: PlatformMicrophone { UnavailableMicrophone() }
     func distanceString(meters: Double) -> String {
         #if canImport(ObjectiveC)
         let formatter = MeasurementFormatter()
@@ -160,9 +162,9 @@ public enum Platform {
                                 webViews: PlatformWebViews? = nil,
                                 workspace: PlatformWorkspace? = nil, pasteboard: PlatformPasteboard? = nil, screens: PlatformScreens? = nil,
                                 notifications: PlatformNotifications? = nil, filePanels: PlatformFilePanels? = nil,
-                                appearance: PlatformAppearanceSource? = nil, input: PlatformInput? = nil) -> PlatformServicing {
+                                appearance: PlatformAppearanceSource? = nil, input: PlatformInput? = nil, microphone: PlatformMicrophone? = nil) -> PlatformServicing {
         HeadlessPlatform(windows: windows, isolatedHelpers: isolatedHelpers, speech: speech, webViews: webViews, workspace: workspace, pasteboard: pasteboard, screens: screens,
-                         notifications: notifications, filePanels: filePanels, appearance: appearance, input: input)
+                         notifications: notifications, filePanels: filePanels, appearance: appearance, input: input, microphone: microphone)
     }
 
     public static func install(_ services: PlatformServicing) {
