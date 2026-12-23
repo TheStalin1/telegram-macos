@@ -10,6 +10,7 @@ let deps: [(String, String)] = [
     ("TelegramContext", "../TelegramContext"),
     ("TelegramUtils", "../TelegramUtils"),
     ("OnDeviceSpeech", "../OnDeviceSpeech"),
+    ("PlatformServices", "../PlatformServices"),
     ("ChatModeTypes", "../ChatModeTypes"),
     ("FeatureNavigation", "../FeatureNavigation"),
     ("InputDataUI", "../InputDataUI"),
@@ -33,6 +34,7 @@ let package = Package(
             name: "MediaRecorderTests",
             dependencies: [
                 "MediaRecorder",
+                .product(name: "PlatformServices", package: "PlatformServices"),
                 .product(name: "OnDeviceSpeech", package: "OnDeviceSpeech"),
                 .product(name: "OpusBinding", package: "OpusBinding"),
                 .product(name: "SharedCore", package: "SharedCore"),
