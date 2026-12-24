@@ -10,14 +10,14 @@ enum PortableSvgNano {
         let options = request.options
         guard request.hasValidOptions, options.format == .svgNano, options.svgSlots.isEmpty,
               options.frameIndex == 0, !options.probeOnly, !options.preserveSourceColorSpace, !options.preserveSourceBitDepth,
-              request.profile == nil else { return nil }
+              request.profile == nil, request.source.count <= 16 * 1024 * 1024 else { return nil }
         let width = Int(ceil(options.outputSize.width * options.scale)), height = Int(ceil(options.outputSize.height * options.scale))
         guard max(width, height) <= options.maxPixelSize, ImageDecodeLimits.validOutput(width: width, height: height),
               width * height * 4 <= IsolatedInlineBulk.maximumBytes else { return nil }
+        try workingSet.reserve(request.source.count)
         let data: Data
         if request.source.starts(with: [0x1f, 0x8b]) {
             let maximumInflatedBytes = 8 * 1024 * 1024
-            guard request.source.count <= 16 * 1024 * 1024 else { return nil }
             try workingSet.reserve(request.source.count + 2 * (maximumInflatedBytes + 1) + 128 * 1024)
             guard let inflated = NativeBoundedInflate.decompress(request.source, format: .gzip, maximumOutputSize: maximumInflatedBytes) else { return nil }
             data = inflated
