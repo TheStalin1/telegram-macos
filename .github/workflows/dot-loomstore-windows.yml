@@ -30,7 +30,11 @@ jobs:
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init --depth 1 packages/Loom
           git -C packages/Loom rev-parse HEAD
-          whoami.exe /priv
+      - name: Windows privileges (diagnostic)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          & "$env:SystemRoot\System32\whoami.exe" /priv
       - name: Whole LoomStore build
         id: build
         run: python tools/test-linux-packages LoomStore
