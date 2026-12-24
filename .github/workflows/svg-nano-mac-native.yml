@@ -1,0 +1,330 @@
+name: SVG Nano native macOS package and parity
+# Fork CI only. Standard public runner; not a signed service or app build.
+on:
+  push:
+    branches: [dot-svg-nano-mac-native-ci]
+    paths: [.github/workflows/svg-nano-mac-native.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: svg-nano-mac-native-pinned-check
+  cancel-in-progress: false
+
+jobs:
+  mac-image-decode:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-svg-nano-mac-native-ci' && github.event.repository.private == false
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CANDIDATE_SHA: 6c5b6ae6951b9d0303b73f17bb0ff36e74f28712
+      BASE_SHA: d2856bc611074c74d7cd76cf6b6943f470c23d4b
+      LOOM_SHA: e534c64ecfa659e25e2a11088e6aedad03c4dfac
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Verify standard ARM Mac and stable Xcode
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -d "$DEVELOPER_DIR"
+          sw_vers
+          xcodebuild -version | tee "$RUNNER_TEMP/svg-mac-xcode.log"
+          grep -Fx 'Xcode 26.6' "$RUNNER_TEMP/svg-mac-xcode.log"
+          grep -Fx 'Build version 17F113' "$RUNNER_TEMP/svg-mac-xcode.log"
+          xcrun swift --version
+          xcrun --sdk macosx --show-sdk-version
+          cmake --version
+          df -h "$RUNNER_TEMP"
+      - name: Checkout the immutable candidate and its base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: 6c5b6ae6951b9d0303b73f17bb0ff36e74f28712
+          persist-credentials: false
+          fetch-depth: 12
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitmodules
+            /core-xprojects/libwebp/
+            /scripts/sync-headers.sh
+            /packages/BoundedInflate/
+            /packages/ImageDecodeXPC/
+            /packages/Loom
+            /packages/PlatformIsolation/
+            /packages/PlatformMac/
+            /packages/PlatformServices/
+            /packages/Strings/
+            /packages/Svg/
+            /packages/SwiftMath/
+            /packages/UniqueGiftRenderer/
+            /Resources/data/builtin-wallpaper-svg
+            /Telegram-Mac/app/main.swift
+            /Telegram-Mac/packages-integration/hooks/LoomUIContextExtensions.swift
+      - name: Verify the exact candidate and pinned Loom
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse "$BASE_SHA:packages/Loom")" = "$LOOM_SHA"
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git diff --stat "$BASE_SHA" "$CANDIDATE_SHA"
+          python3 - <<'PY'
+          import os, subprocess
+          expected = sorted([
+              "packages/ImageDecodeXPC/Package.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift",
+              "packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift",
+          ])
+          result = subprocess.check_output(["git", "diff", "--name-only", os.environ["BASE_SHA"], os.environ["CANDIDATE_SHA"]], text=True)
+          assert sorted(result.splitlines()) == expected, result
+          PY
+          shasum -a 256 -c <<'HASHES'
+          4b59e5a13ab1237c4e1010263ba9a90d70a900ab17ea28720f4a6a70474a7bbb  packages/ImageDecodeXPC/Package.swift
+          be009cc67af5aeac9d1ff954e69175fb95029e7db9bcfc3e5b9791509296717a  packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift
+          8cfd6b3f607615a09a7580ae38065b86e8ca0e915cf9f223948dacef85968fbc  packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
+          af7e57811d985074e686460e09c289a3a866b20c788ed9ec512e1be0f5fc9fc1  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          af85c5644dfd3ff883e53c1998c3deba5594eb0726d7dfa128dd621557665a2f  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift
+          130256dd2cfb2199524719022331b540929d9fdc2397fa7e2aee08a3073eb38f  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          6b56e5b5a31081d46a4b7c6d503c11235f37499486294c77753f8d25af0c520d  Resources/data/builtin-wallpaper-svg
+          HASHES
+      - name: Build genuine native libwebp from the pinned vendored source
+        run: |
+          set -euo pipefail
+          # This is the same archive, hash, static build options and header layout
+          # as core-xprojects/libwebp/libwebp/build-cmake.sh. Build only in CI.
+          archive="$PWD/core-xprojects/libwebp/libwebp-1.6.0.tar.gz"
+          echo "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564  $archive" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/svg-webp-src"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/svg-webp-src"
+          source="$RUNNER_TEMP/svg-webp-src/libwebp-1.6.0"
+          test -f "$source/CMakeLists.txt"
+          build="$RUNNER_TEMP/svg-webp-build"
+          cmake -S "$source" -B "$build" -G 'Unix Makefiles' \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13 \
+            -DWEBP_LINK_STATIC=1 -DBUILD_SHARED_LIBS=OFF \
+            -DWEBP_BUILD_CWEBP=0 -DWEBP_BUILD_DWEBP=0 -DWEBP_BUILD_IMG2WEBP=0 \
+            -DWEBP_BUILD_ANIM_UTILS=0 -DWEBP_BUILD_GIF2WEBP=0 -DWEBP_BUILD_VWEBP=0 \
+            -DWEBP_BUILD_WEBPINFO=0 -DWEBP_BUILD_LIBWEBPMUX=0 -DWEBP_BUILD_WEBPMUX=0 -DWEBP_BUILD_EXTRAS=0
+          cmake --build "$build" --parallel 2
+          native="$PWD/core-xprojects/libwebp/build/libwebp"
+          mkdir -p "$native/lib" "$native/include"
+          for name in webp webpdecoder webpdemux sharpyuv; do
+            test -s "$build/lib${name}.a"
+            test "$(lipo -archs "$build/lib${name}.a")" = arm64
+            cp "$build/lib${name}.a" "$native/lib/"
+          done
+          for name in decode encode types mux mux_types demux; do
+            cp "$source/src/webp/$name.h" "$native/include/"
+          done
+          sh scripts/sync-headers.sh "$native/include" submodules/libwebp/SharedHeaders/libwebp/include
+          test -s submodules/libwebp/SharedHeaders/libwebp/include/decode.h
+          shasum -a 256 "$native/lib/"*.a
+          test -z "$(git status --porcelain --untracked-files=no)"
+          df -h "$RUNNER_TEMP"
+      - name: Verify actual native manifest and add ephemeral parity test
+        run: |
+          set -euo pipefail
+          # Do not select LOOM_PORTABLE. No product file is edited.
+          unset LOOM_PORTABLE LOOM_PORTABLE_WEBP
+          xcrun swift package --package-path packages/ImageDecodeXPC --scratch-path "$RUNNER_TEMP/svg-mac-spm" dump-package > "$RUNNER_TEMP/svg-mac-manifest.json"
+          python3 - <<'PY'
+          import json, os
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "svg-mac-manifest.json")) as f:
+              targets = {t["name"]: t["type"] for t in json.load(f)["targets"]}
+          for name in ("ImageDecodeServer", "ImageDecodeWebPNative", "ImageDecodeNative", "ImageDecodeTransportNative"):
+              assert name in targets, targets
+          test_targets = {name for name, kind in targets.items() if kind == "test"}
+          assert test_targets == {"ImageDecodeXPCTests", "ImageDecodeCoreTests", "ImageDecodeCacheTests", "ImageDecodeValidationTests"}, test_targets
+          print("Actual native Mac image server and XPC XCTest target are in the manifest")
+          PY
+          probe=packages/ImageDecodeXPC/Tests/ImageDecodeXPCTests/SvgNanoNativeParityProbe.swift
+          test ! -e "$probe"
+          cat > "$probe" <<'SWIFT'
+          import Foundation
+          import XCTest
+          import PlatformServices
+          @testable import ImageDecodeXPC
+          @testable import ImageDecodeServer
+          @testable import ImageDecodeTransport
+          
+          final class SvgNanoNativeParityProbe: ImageDecodeLiveTestCase {
+              private func pixels(_ result: ImageDecodeResult, width: Int, height: Int) throws -> Data {
+                  XCTAssertEqual(result.typeIdentifier, "public.svg-image")
+                  XCTAssertEqual(result.originalSize, CGSize(width: width, height: height))
+                  XCTAssertEqual(result.frameCount, 1)
+                  XCTAssertEqual(result.orientation, 1)
+                  let raster = try XCTUnwrap(result.raster)
+                  XCTAssertEqual([raster.width, raster.height], [width, height])
+                  let data = try XCTUnwrap(raster.pixels).premultipliedRGBA
+                  XCTAssertEqual(data.count, width * height * 4)
+                  return data
+              }
+          
+              private func output(_ source: Data, options: ImageDecodeOptions, width: Int, height: Int,
+                                  name: String, directory: URL) throws -> Data {
+                  let reply = try ImageDecodeEngine.decode(source, options: options).get()
+                  let direct = try pixels(XCTUnwrap(ImageDecodeResult(reply, options: options)), width: width, height: height)
+                  let viaClient = try pixels(XCTUnwrap(remote(source, options: options)), width: width, height: height)
+                  XCTAssertEqual(direct, viaClient, name)
+                  XCTAssertTrue(viaClient.enumerated().contains { $0.offset % 4 == 3 && $0.element != 0 }, name)
+                  try direct.write(to: directory.appendingPathComponent(name + "-direct.rgba"))
+                  try viaClient.write(to: directory.appendingPathComponent(name + "-client.rgba"))
+                  return viaClient
+              }
+          
+              func testNativeSvgParity() throws {
+                  let directory = URL(fileURLWithPath: try XCTUnwrap(ProcessInfo.processInfo.environment["SVG_PARITY_DIRECTORY"]), isDirectory: true)
+                  let asymmetric = Data(#"<svg width="8" height="8"><path d="M0 0h8v2H0z"/></svg>"#.utf8)
+                  let compressed = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAACA7MpLktXKM9MKcmwVbJQUshIzUzPKAEx7WwKEksyFFJslXwNFAwyLMqMPAyqlPTtbPSBOuwAHvlIFDcAAAA="))
+                  var options = ImageDecodeOptions(maxPixelSize: 64, format: .svgNano)
+                  options.size = CGSize(width: 8, height: 8)
+                  options.scale = 2
+                  let raw = try output(asymmetric, options: options, width: 16, height: 16, name: "asymmetric-raw", directory: directory)
+                  let gzip = try output(compressed, options: options, width: 16, height: 16, name: "asymmetric-gzip", directory: directory)
+                  XCTAssertEqual(raw, gzip)
+                  let rgba = Array(raw)
+                  func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+                      let start = (y * 16 + x) * 4
+                      return Array(rgba[start ..< start + 4])
+                  }
+                  // Exactly the same assertion as the real Linux confined regression.
+                  XCTAssertEqual(pixel(4, 1), [0, 0, 0, 255])
+                  XCTAssertEqual(pixel(4, 14), [0, 0, 0, 0])
+          
+                  let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                  let wallpaper = try Data(contentsOf: root.appendingPathComponent("Resources/data/builtin-wallpaper-svg"))
+                  for (width, height) in [(80, 128), (160, 256), (400, 800)] {
+                      options = ImageDecodeOptions(format: .svgNano)
+                      options.size = CGSize(width: width, height: height)
+                      _ = try output(wallpaper, options: options, width: width, height: height,
+                                     name: "wallpaper-\(width)x\(height)", directory: directory)
+                  }
+              }
+          }
+          SWIFT
+          echo "38d9757cfe271d68158123dfb4d16fda91cf3504360a09d53e12b6da1e1a3fee  $probe" | shasum -a 256 -c
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Run existing native package tests and actual Mac parity on candidate and baseline
+        run: |
+          set -euo pipefail
+          unset LOOM_PORTABLE LOOM_PORTABLE_WEBP
+          scratch="$RUNNER_TEMP/svg-mac-spm"
+          probe=packages/ImageDecodeXPC/Tests/ImageDecodeXPCTests/SvgNanoNativeParityProbe.swift
+          filter='ImageDecodeResourceAttackTests|ImageDecodeTests.(testCompressedImagesInflateOnlyInsideService|testStickerAnimatedWebPSVGAndPreparedBounds)|SvgNanoNativeParityProbe.testNativeSvgParity'
+          mkdir -p "$RUNNER_TEMP/svg-mac-parity"
+          run_variant() {
+            local variant="$1"
+            export SVG_PARITY_DIRECTORY="$RUNNER_TEMP/svg-mac-parity/$variant"
+            mkdir "$SVG_PARITY_DIRECTORY"
+            xcrun swift test --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+              --jobs 2 --parallel --num-workers 1 --filter "$filter" \
+              --xunit-output "$RUNNER_TEMP/svg-mac-$variant.xml" 2>&1 | tee "$RUNNER_TEMP/svg-mac-$variant.log"
+          }
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          run_variant candidate
+          # Actual unfiltered native package suite, using the same just-built test binary.
+          # Keep its result separate and capture failure without losing focused baseline proof.
+          export SVG_PARITY_DIRECTORY="$RUNNER_TEMP/svg-mac-parity/candidate-full"
+          mkdir "$SVG_PARITY_DIRECTORY"
+          full_status=0
+          xcrun swift test --skip-build --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            --jobs 2 --parallel --num-workers 1 \
+            --xunit-output "$RUNNER_TEMP/svg-mac-candidate-full.xml" 2>&1 | tee "$RUNNER_TEMP/svg-mac-candidate-full.log" || full_status=$?
+          printf '%s\n' "$full_status" > "$RUNNER_TEMP/svg-mac-candidate-full.status"
+          # Restore all six exact product paths, including the Linux-only tests.
+          # The sole supplemental, untracked test probe remains unchanged.
+          git restore --source="$BASE_SHA" --worktree -- \
+            packages/ImageDecodeXPC/Package.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift \
+            packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          test -z "$(git diff --name-only "$BASE_SHA")"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          echo "38d9757cfe271d68158123dfb4d16fda91cf3504360a09d53e12b6da1e1a3fee  $probe" | shasum -a 256 -c
+          run_variant baseline
+      - name: Require existing tests to pass and compare every actual rendered byte
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, re, xml.etree.ElementTree as ET
+          from collections import Counter
+          from pathlib import Path
+          temporary = Path(os.environ["RUNNER_TEMP"])
+          tests = Path("packages/ImageDecodeXPC/Tests/ImageDecodeXPCTests")
+          attacks = set(re.findall(r"^\s*func (test\w+)\(", (tests / "ImageDecodeResourceAttackTests.swift").read_text(), re.M))
+          assert attacks >= {"testUTF16DTDDoesNotBypassSVGPreflight", "testSVGPreflightRejectsAlternateEncodingBeforeEntityExpansion"}
+          wanted = attacks | {"testCompressedImagesInflateOnlyInsideService", "testStickerAnimatedWebPSVGAndPreparedBounds", "testNativeSvgParity"}
+          for name in ("candidate", "baseline"):
+              cases = list(ET.parse(temporary / f"svg-mac-{name}.xml").iter("testcase"))
+              names = [re.split(r"[./]", case.attrib["name"])[-1] for case in cases]
+              assert len(names) == len(wanted) and set(names) == wanted, names
+              assert all(case.find("failure") is None and case.find("error") is None and case.find("skipped") is None for case in cases)
+              print(f"MAC {name}: {len(cases)}/{len(wanted)} package/renderer tests passed (none skipped)")
+          # Enumerate every test method in actual native manifest targets, with multiplicity.
+          # Linux-only process tests are not in the native Mac manifest.
+          native_test_names = []
+          for name in ("ImageDecodeXPCTests", "ImageDecodeCoreTests", "ImageDecodeCacheTests", "ImageDecodeValidationTests"):
+              for source in (tests.parent / name).glob("*.swift"):
+                  native_test_names.extend(re.findall(r"^\s*func (test\w+)\(", source.read_text(), re.M))
+          assert len(native_test_names) == 179, len(native_test_names)
+          full_status = int((temporary / "svg-mac-candidate-full.status").read_text())
+          full_report = temporary / "svg-mac-candidate-full.xml"
+          full_proof = f"### Full native Mac package: FAILED (exit {full_status}; missing or malformed XCTest report)"
+          full_ok = False
+          if full_report.is_file():
+              full_cases = list(ET.parse(full_report).iter("testcase"))
+              full_names = [re.split(r"[./]", case.attrib["name"])[-1] for case in full_cases]
+              failures = [case.attrib["name"] for case in full_cases
+                          if any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))]
+              full_ok = full_status == 0 and Counter(full_names) == Counter(native_test_names) and not failures
+              full_proof = f"### Full native Mac package: {len(full_cases)-len(failures)}/{len(native_test_names)} reported passing ({len(failures)} failures/errors/skips; exit {full_status})"
+              if failures:
+                  full_proof += "\n\n" + "\n".join(f"- {name}" for name in failures)
+              if Counter(full_names) != Counter(native_test_names):
+                  full_proof += "\n\nMissing/unexpected test names: " + str(Counter(native_test_names)-Counter(full_names)) + " / " + str(Counter(full_names)-Counter(native_test_names))
+          print(full_proof)
+          directory = temporary / "svg-mac-parity"
+          fixtures = {"asymmetric-raw": (16,16), "asymmetric-gzip": (16,16), "wallpaper-80x128": (80,128), "wallpaper-160x256": (160,256), "wallpaper-400x800": (400,800)}
+          expected = {f"{fixture}-{path}.rgba" for fixture in fixtures for path in ("direct", "client")}
+          variants = ("baseline", "candidate", "candidate-full") if full_ok else ("baseline", "candidate")
+          for name in variants:
+              assert {p.name for p in (directory / name).iterdir()} == expected
+          lines = ["| Actual fixture | Pixels | Mac baseline and candidate SHA256 (native client RGBA) | Nonzero alpha |",
+                   "| --- | ---: | --- | ---: |"]
+          for fixture, (width, height) in fixtures.items():
+              outputs = [(directory / name / f"{fixture}-{path}.rgba").read_bytes() for name in variants for path in ("direct", "client")]
+              assert all(len(output) == width*height*4 for output in outputs), fixture
+              assert all(output == outputs[0] for output in outputs), f"RGBA differs in {fixture}"
+              alpha = sum(a != 0 for a in outputs[0][3::4])
+              assert alpha > 0
+              digest = hashlib.sha256(outputs[0]).hexdigest()
+              lines.append(f"| {fixture} | {width}x{height} | `{digest}` | {alpha} |")
+          print("\n".join(lines))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"### Focused native Mac package tests: {len(wanted)}/{len(wanted)} candidate AND baseline (none skipped)\n\n")
+              summary.write(full_proof+"\n\n")
+              summary.write("Five real fixtures, full premultiplied RGBA equality: Mac native direct decoder and headless package client, candidate vs exact prior production.\n\n")
+              summary.write("\n".join(lines)+"\n\n")
+              summary.write("Same upright asymmetric pixels/canvas as the actual Linux confined regression. No full Linux-vs-Mac byte comparison or signed Mac service/app test is claimed.\n")
+          assert full_ok, full_proof
+          PY
+          # The probe was never tracked, and all baseline product bytes were restored.
+          cmp packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift <(git show "$BASE_SHA:packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift")
