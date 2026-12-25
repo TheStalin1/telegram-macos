@@ -1,0 +1,415 @@
+name: Native macOS Targa package reference and client parity
+# Fork CI only. Standard free Intel Mac; supplemental explicit macOS 13 minimum.
+# Identical Mac-reachable source graph in base and initial portable candidate; build once.
+on:
+  push:
+    branches: [dot-tga-mac-package-ci]
+    paths: [.github/workflows/tga-native-package.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  mac-native-tga-package:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-tga-mac-package-ci' && github.event.repository.private == false
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    env:
+      CANDIDATE_SHA: e89b98df5ff8a9d2cd6db56177d09134a3ccf35c
+      BASE_SHA: ca5004c3bd18b1c7c94a93b4542ba86a1835d9d7
+      LOOM_SHA: 14e930c1fc31f2c54bce8c900900726383fa1b68
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      TEST_MACOS_TRIPLE: x86_64-apple-macosx13.0
+      TEST_MACOS_MINIMUM: "13.0"
+    steps:
+      - name: Verify standard Intel Mac and stable Xcode
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test -d "$DEVELOPER_DIR"
+          sw_vers
+          xcodebuild -version | tee "$RUNNER_TEMP/tga-mac-xcode.log"
+          grep -Fx 'Xcode 26.6' "$RUNNER_TEMP/tga-mac-xcode.log"
+          grep -Fx 'Build version 17F113' "$RUNNER_TEMP/tga-mac-xcode.log"
+          xcrun swift --version
+          xcrun swift test --help > "$RUNNER_TEMP/tga-mac-test-help.log"
+          grep -F -- "--triple" "$RUNNER_TEMP/tga-mac-test-help.log"
+          grep -F -- "--build-system" "$RUNNER_TEMP/tga-mac-test-help.log"
+          xcrun --sdk macosx --show-sdk-version
+          cmake --version
+          df -h "$RUNNER_TEMP"
+      - name: Checkout the immutable candidate and its base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: e89b98df5ff8a9d2cd6db56177d09134a3ccf35c
+          persist-credentials: false
+          fetch-depth: 20
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitmodules
+            /core-xprojects/libwebp/
+            /scripts/sync-headers.sh
+            /packages/BoundedInflate/
+            /packages/ImageDecodeXPC/
+            /packages/Loom
+            /packages/PlatformIsolation/
+            /packages/PlatformMac/
+            /packages/PlatformServices/
+            /packages/Strings/
+            /packages/Svg/
+            /packages/SwiftMath/
+            /packages/UniqueGiftRenderer/
+            /Resources/data/builtin-wallpaper-svg
+            /Telegram-Mac/app/main.swift
+            /Telegram-Mac/packages-integration/hooks/LoomUIContextExtensions.swift
+      - name: Prove exact base and candidate Mac source identity
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = 00193fc40e1226f86a49a6aabfe2132ee1aa205b
+          test "$(git rev-parse "$BASE_SHA^{tree}")" = b90a27304e3622e459a1c801d479db63f316e694
+          git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse "$BASE_SHA:packages/Loom")" = "$LOOM_SHA"
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git diff --stat "$BASE_SHA" "$CANDIDATE_SHA"
+          python3 - <<'PY_DIFF'
+          import os, subprocess
+          expected = sorted([
+              "packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeService/TruevisionTarga.swift",
+              "packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/TruevisionTargaProcessTests.swift",
+          ])
+          result = subprocess.check_output(["git", "diff", "--name-only", os.environ["BASE_SHA"], os.environ["CANDIDATE_SHA"]], text=True)
+          assert sorted(result.splitlines()) == expected, result
+          print("Only two portable helper source files and one portable process test changed")
+          PY_DIFF
+          shasum -a 256 -c <<'HASHES'
+          7cb72a53e85c6de83f531fed834ff206ca38192e196530713506e9a7f0a5b6c7  packages/ImageDecodeXPC/Package.swift
+          523bd5da903d515b0b9acf9eb67cb62dc904e9057d8a300e01f8b6b500ffb0b8  packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
+          74089c660b8e86eafdae96557337cf2d0eb2303338d0c40f5bcf765966f186de  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          6c2a96c25a7b7ef60ac84a5d25ae875b2c33013190aa7bfa5456956f3ac1b661  packages/ImageDecodeXPC/Sources/ImageDecodeService/TruevisionTarga.swift
+          a71996b94155c9ceb0e3640cf397e1001f61c1ad7848b678172549f1d2a7d9c4  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/TruevisionTargaProcessTests.swift
+          HASHES
+          cmp packages/ImageDecodeXPC/Package.swift <(git show "$BASE_SHA:packages/ImageDecodeXPC/Package.swift")
+          cmp packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift <(git show "$BASE_SHA:packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift")
+          for p in packages/PlatformMac packages/PlatformServices packages/BoundedInflate packages/Strings packages/Svg packages/SwiftMath packages/UniqueGiftRenderer packages/PlatformIsolation; do
+            test "$(git rev-parse "$CANDIDATE_SHA:$p")" = "$(git rev-parse "$BASE_SHA:$p")"
+          done
+          # Exact stock deployment blocker files were independently reproduced previously.
+          shasum -a 256 -c <<'HASHES'
+          770e52271c58a67a91de349d1dae2174417f519b80b76f9f0ece464987234c3f  packages/PlatformMac/Sources/PlatformMac/MacSystemServices.swift
+          89c88e8b3473547498dbfd9b64921174e0b90a9629586a68c3bafd664d0402f7  packages/PlatformMac/Package.swift
+          HASHES
+          grep -F 'platforms: [.macOS(.v10_13)]' packages/PlatformMac/Package.swift
+          cmp packages/PlatformMac/Sources/PlatformMac/MacSystemServices.swift <(git show "$BASE_SHA:packages/PlatformMac/Sources/PlatformMac/MacSystemServices.swift")
+          cmp packages/PlatformMac/Package.swift <(git show "$BASE_SHA:packages/PlatformMac/Package.swift")
+          {
+            echo '## Native package Targa reference and direct/headless-client parity'
+            echo 'Initial candidate e89b98df5ff8a9d2cd6db56177d09134a3ccf35c versus public base ca5004c3bd18b1c7c94a93b4542ba86a1835d9d7; both use Loom 14e930c1fc31f2c54bce8c900900726383fa1b68.'
+            echo 'Their only differences are two portable ImageDecodeService files and one portable ImageDecodeProcessTests file. The Mac manifest and native ImageDecodeEngine bytes are identical. No other dependency path differs. Actual native manifest is checked below to confirm that neither portable target is present. One build of this identical native graph is sufficient; no two-build claim.'
+            echo 'Normal platform minimum remains macOS 10.13. Prior stock native run 51716436588 reproduced unrelated ASAuthorization delegate errors in MacSystemServices.swift using Xcode 26.6; both dependency files still match that exact known content. Supplemental explicit test-only macOS 13.0 is selected, not a product/deployment change. No new normal 10.13 run or full suite claimed.'
+            echo 'This is a genuine native package and its existing headless client service, not a signed native app or actual sandboxed production daemon.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build genuine native libwebp from the pinned vendored source
+        run: |
+          set -euo pipefail
+          # This is the same archive, hash, static build options and header layout
+          # as core-xprojects/libwebp/libwebp/build-cmake.sh. Build only in CI.
+          # Explicit test-only deployment target 13.0, used identically for both variants.
+          archive="$PWD/core-xprojects/libwebp/libwebp-1.6.0.tar.gz"
+          echo "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564  $archive" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/tga-webp-src"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/tga-webp-src"
+          source="$RUNNER_TEMP/tga-webp-src/libwebp-1.6.0"
+          test -f "$source/CMakeLists.txt"
+          build="$RUNNER_TEMP/tga-webp-build"
+          cmake -S "$source" -B "$build" -G 'Unix Makefiles' \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$TEST_MACOS_MINIMUM" \
+            -DWEBP_LINK_STATIC=1 -DBUILD_SHARED_LIBS=OFF \
+            -DWEBP_BUILD_CWEBP=0 -DWEBP_BUILD_DWEBP=0 -DWEBP_BUILD_IMG2WEBP=0 \
+            -DWEBP_BUILD_ANIM_UTILS=0 -DWEBP_BUILD_GIF2WEBP=0 -DWEBP_BUILD_VWEBP=0 \
+            -DWEBP_BUILD_WEBPINFO=0 -DWEBP_BUILD_LIBWEBPMUX=0 -DWEBP_BUILD_WEBPMUX=0 -DWEBP_BUILD_EXTRAS=0
+          cmake --build "$build" --parallel 2
+          native="$PWD/core-xprojects/libwebp/build/libwebp"
+          mkdir -p "$native/lib" "$native/include"
+          for name in webp webpdecoder webpdemux sharpyuv; do
+            test -s "$build/lib${name}.a"
+            test "$(lipo -archs "$build/lib${name}.a")" = x86_64
+            cp "$build/lib${name}.a" "$native/lib/"
+          done
+          for name in decode encode types mux mux_types demux; do
+            cp "$source/src/webp/$name.h" "$native/include/"
+          done
+          sh scripts/sync-headers.sh "$native/include" submodules/libwebp/SharedHeaders/libwebp/include
+          for name in decode encode types mux mux_types demux; do
+            test -s "submodules/libwebp/SharedHeaders/libwebp/include/$name.h"
+            cmp "$source/src/webp/$name.h" "submodules/libwebp/SharedHeaders/libwebp/include/$name.h"
+          done
+          shasum -a 256 "$native/lib/"*.a
+          test -z "$(git status --porcelain --untracked-files=no)"
+          df -h "$RUNNER_TEMP"
+      - name: Verify actual native manifest and add ephemeral parity test
+        run: |
+          set -euo pipefail
+          unset LOOM_PORTABLE LOOM_PORTABLE_WEBP MACOSX_DEPLOYMENT_TARGET
+          xcrun swift package --package-path packages/ImageDecodeXPC --scratch-path "$RUNNER_TEMP/tga-mac-manifest-spm" dump-package > "$RUNNER_TEMP/tga-mac-manifest.json"
+          python3 - <<'PY_MANIFEST'
+          import json, os
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "tga-mac-manifest.json")) as f:
+              targets = {t["name"]: t["type"] for t in json.load(f)["targets"]}
+          for name in ("ImageDecodeServer", "ImageDecodeWebPNative", "ImageDecodeNative", "ImageDecodeTransportNative"):
+              assert name in targets, targets
+          assert "ImageDecodeService" not in targets and "ImageDecodeProcessTests" not in targets, targets
+          test_targets = {name for name, kind in targets.items() if kind == "test"}
+          assert test_targets == {"ImageDecodeXPCTests", "ImageDecodeCoreTests", "ImageDecodeCacheTests", "ImageDecodeValidationTests"}, test_targets
+          print("Native Mac source graph excludes every changed candidate file; stock and initial candidate native graph identical")
+          PY_MANIFEST
+          probe=packages/ImageDecodeXPC/Tests/ImageDecodeXPCTests/TgaNativePackageParityProbe.swift
+          test ! -e "$probe"
+          cat > "$probe" <<'SWIFT_SOURCE'
+          import Foundation
+          import XCTest
+          import PlatformServices
+          @testable import ImageDecodeXPC
+          @testable import ImageDecodeServer
+          @testable import ImageDecodeTransport
+
+          final class TgaNativePackageParityProbe: ImageDecodeLiveTestCase {
+              private var observations = [Data]()
+
+              private static let fixtures: [(String, String)] = [
+                  ("candidate-raw-v2-top-left", "AgACAAAAAAAAAAAAAwACABggQUIAAP8A/wD/AAD///8AAAAA//8AAAAAAAAAAFRSVUVWSVNJT04tWEZJTEUuAA=="),
+                  ("candidate-raw-v2-top-right", "AgACAAAAAAAAAAAAAwACABgwQUL/AAAA/wAAAP8A//8AAAD///8AAAAAAAAAAFRSVUVWSVNJT04tWEZJTEUuAA=="),
+                  ("candidate-raw-v2-bottom-left", "AgACAAAAAAAAAAAAAwACABgAQUL///8AAAAA//8AAP8A/wD/AAAAAAAAAAAAAFRSVUVWSVNJT04tWEZJTEUuAA=="),
+                  ("candidate-raw-v2-bottom-right", "AgACAAAAAAAAAAAAAwACABgQQUIA//8AAAD/////AAAA/wAAAP8AAAAAAAAAAFRSVUVWSVNJT04tWEZJTEUuAA=="),
+                  ("candidate-raw-legacy-top-left", "AgACAAAAAAAAAAAAAwACABggQUIAAP8A/wD/AAD///8AAAAA//8="),
+                  ("candidate-raw-legacy-top-right", "AgACAAAAAAAAAAAAAwACABgwQUL/AAAA/wAAAP8A//8AAAD///8="),
+                  ("candidate-raw-legacy-bottom-left", "AgACAAAAAAAAAAAAAwACABgAQUL///8AAAAA//8AAP8A/wD/AAA="),
+                  ("candidate-raw-legacy-bottom-right", "AgACAAAAAAAAAAAAAwACABgQQUIA//8AAAD/////AAAA/wAAAP8="),
+                  ("candidate-rle", "AAAKAAAAAAAAAAAAAwACABggAgAA/wD/AP8AAIL///8AAAAAAAAAAFRSVUVWSVNJT04tWEZJTEUuAA=="),
+                  ("candidate-alpha", "AAACAAAAAAAAAAAAAwACACAoAAD/gAD/AAD/AAD/////QAAAABEA////AAAAAAAAAABUUlVFVklTSU9OLVhGSUxFLgA="),
+                  ("candidate-unused-alpha", "AAACAAAAAAAAAAAAAgABACAgAAD/AAD/AAEAAAAAAAAAAFRSVUVWSVNJT04tWEZJTEUuAA=="),
+              ]
+
+              private func fields(_ result: ImageDecodeResult?) -> [String: Any] {
+                  guard let result else { return ["decoded": false] }
+                  var record: [String: Any] = ["decoded": true,
+                      "type": result.typeIdentifier ?? "nil",
+                      "originalWidth": Int(result.originalSize.width),
+                      "originalHeight": Int(result.originalSize.height),
+                      "orientation": result.orientation, "frames": result.frameCount]
+                  if let raster = result.raster {
+                      record["rasterWidth"] = raster.width
+                      record["rasterHeight"] = raster.height
+                      record["colorSpace"] = String(describing: raster.pixels?.colorSpace)
+                      if let pixels = raster.pixels?.premultipliedRGBA { record["rgba"] = Array(pixels).map(Int.init) }
+                  }
+                  return record
+              }
+
+              private func compare(_ data: Data, options: ImageDecodeOptions, fixture: String, mode: String) throws -> [String: Any] {
+                  let reply = try? ImageDecodeEngine.decode(data, options: options).get()
+                  let direct = reply.flatMap { ImageDecodeResult($0, options: options) }
+                  let client = remote(data, options: options)
+                  let d = fields(direct), c = fields(client)
+                  let dJSON = try JSONSerialization.data(withJSONObject: d, options: [.sortedKeys])
+                  let cJSON = try JSONSerialization.data(withJSONObject: c, options: [.sortedKeys])
+                  XCTAssertEqual(dJSON, cJSON, "\(fixture) \(mode) native direct/headless-client parity")
+                  let row: [String: Any] = ["fixture": fixture, "mode": mode, "direct": d, "headlessClient": c]
+                  let json = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+                  observations.append(json)
+                  print("TGA_NATIVE_PACKAGE " + String(decoding: json, as: UTF8.self))
+                  return d
+              }
+
+              func testNativeTGAParity() throws {
+                  var positive = false
+                  for (fixture, payload) in Self.fixtures {
+                      let data = try XCTUnwrap(Data(base64Encoded: payload))
+                      _ = try compare(data, options: ImageDecodeOptions(probeOnly: true), fixture: fixture, mode: "probe")
+                      var full = ImageDecodeOptions(thumbnail: false, transform: true)
+                      let ordinary = try compare(data, options: full, fixture: fixture, mode: "ordinary-full")
+                      if fixture == "candidate-raw-v2-top-left" {
+                          XCTAssertEqual(ordinary["type"] as? String, "com.truevision.tga-image")
+                          XCTAssertEqual(ordinary["originalWidth"] as? Int, 3)
+                          XCTAssertEqual(ordinary["originalHeight"] as? Int, 2)
+                          positive = ordinary["decoded"] as? Bool == true
+                      }
+                      for transform in [true, false] {
+                          full = ImageDecodeOptions(thumbnail: false, transform: transform)
+                          full.preserveSourceColorSpace = true
+                          _ = try compare(data, options: full, fixture: fixture, mode: "preserve-transform-\(transform)")
+                      }
+                      _ = try compare(data, options: ImageDecodeOptions(), fixture: fixture, mode: "default-thumbnail4096")
+                      _ = try compare(data, options: ImageDecodeOptions(maxPixelSize: 2), fixture: fixture, mode: "thumbnail2")
+                  }
+                  XCTAssertTrue(positive, "Native TGA stock positive control must actually decode")
+                  XCTAssertEqual(observations.count, 66)
+                  let output = try XCTUnwrap(ProcessInfo.processInfo.environment["TGA_NATIVE_PACKAGE_OUTPUT"])
+                  var jsonl = Data()
+                  for observation in observations { jsonl.append(observation); jsonl.append(10) }
+                  try jsonl.write(to: URL(fileURLWithPath: output), options: .atomic)
+              }
+          }
+          SWIFT_SOURCE
+          echo "2eb5a7db678eb49dbf61f0c25365cf5f7a80833bd535bd4021db9b9839ae669d  $probe" | shasum -a 256 -c
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Build real native package, stage genuine runtime dylib, run only the focused XCTest
+        run: |
+          set -euo pipefail
+          unset LOOM_PORTABLE LOOM_PORTABLE_WEBP MACOSX_DEPLOYMENT_TARGET
+          staging="$RUNNER_TEMP/tga-native-stage.py"
+          cat > "$staging" <<'PY_STAGE'
+          import hashlib, pathlib, re, shutil, subprocess, sys
+
+          scratch = pathlib.Path(sys.argv[1]).resolve()
+          variant = sys.argv[2]
+          products = scratch / "out" / "Products" / "Debug"
+          frameworks = products / "PackageFrameworks"
+          assert products.is_dir(), (variant, "expected SwiftBuild products directory missing", products)
+          assert products.resolve().is_relative_to(scratch)
+          expected_names = ("ImageDecodeXPCTests", "ImageDecodeCoreTests", "ImageDecodeValidationTests", "ImageDecodeCacheTests")
+          expected_binaries = [products / (name + ".xctest") / "Contents" / "MacOS" / name for name in expected_names]
+          assert {p.name for p in products.glob("*.xctest") if p.is_dir()} == {n + ".xctest" for n in expected_names}, list(products.glob("*.xctest"))
+          assert all(p.is_file() for p in expected_binaries), expected_binaries
+
+          def run(*args):
+              return subprocess.check_output(args, text=True)
+
+          def sha(p):
+              return hashlib.sha256(p.read_bytes()).hexdigest()
+
+          def check_arch_and_minimum(p):
+              arch = run("xcrun", "lipo", "-archs", str(p)).strip()
+              assert arch == "x86_64", (p, arch)
+              loads = run("xcrun", "otool", "-l", str(p))
+              mins = re.findall(r"^\s*minos\s+(\S+)\s*$", loads, re.M)
+              assert mins and set(mins) <= {"13.0", "13.0.0"}, (p, mins)
+              print(f"{variant} Mach-O x86_64 / minos {mins}: {p}")
+              return loads
+
+          def dependencies(p):
+              return re.findall(r"^\s*(\S+) \(compatibility version", run("xcrun", "otool", "-L", str(p)), re.M)
+
+          needed = "@rpath/libPlatformServices.dylib"
+          users = []
+          for p in expected_binaries:
+              loads = check_arch_and_minimum(p)
+              dylibs = dependencies(p)
+              print(f"{variant} runtime dependencies {p.name}: {dylibs}")
+              if needed not in dylibs:
+                  continue
+              users.append(p.name)
+              # Use an existing LC_RPATH, rather than changing install names, linker flags,
+              # DYLD environment or the test executable. The prior dyld error lists this
+              # exact PackageFrameworks directory as one of its attempted resolutions.
+              raw_rpaths = re.findall(r"cmd LC_RPATH\s+cmdsize \d+\s+path (.*?) \(offset \d+\)", loads)
+              actual = {pathlib.Path(r.replace("@loader_path", str(p.parent))).resolve()
+                        for r in raw_rpaths if r.startswith(("/", "@loader_path/"))}
+              assert frameworks.resolve() in actual, (p, raw_rpaths, frameworks)
+          assert "ImageDecodeXPCTests" in users, users
+
+          # PlatformServices is the sole explicit dynamic product in this exact package
+          # graph. Stage its genuine fresh linked bytes from the same variant's build
+          # products. Never use a dylib from the host, another variant, or another checkout.
+          frameworks.mkdir(exist_ok=True)
+          assert frameworks.resolve().is_relative_to(products)
+          destination = frameworks / "libPlatformServices.dylib"
+          # Prefer the current SwiftBuild products directory (actual linked product).
+          choices = sorted({p.resolve() for p in products.rglob(destination.name) if p.is_file()})
+          if not choices:
+              # A linked intermediate can be the source of a missing product-directory
+              # alias. Search only this build's actual output intermediates, never host
+              # tools, other revisions, caches outside the fresh scratch or substitute files.
+              intermediates = scratch / "out" / "Intermediates.noindex"
+              choices = sorted({p.resolve() for p in intermediates.rglob(destination.name) if p.is_file()})
+          assert choices and all(p.is_relative_to(scratch / "out") for p in choices), (variant, choices)
+          # Multiple same-name build product aliases must contain the same compiled bytes.
+          digests = {sha(p) for p in choices}
+          assert len(digests) == 1, (variant, choices, digests)
+          source = products / destination.name
+          if not source.is_file():
+              source = choices[0]
+          source = source.resolve()
+          assert source in choices
+          install_name = run("xcrun", "otool", "-D", str(source)).splitlines()
+          assert needed in [line.strip() for line in install_name], (source, install_name)
+          check_arch_and_minimum(source)
+          if not destination.exists():
+              shutil.copy2(source, destination)
+          assert destination.is_file() and destination.resolve().is_relative_to(products)
+          assert destination.read_bytes() == source.read_bytes()
+          assert sha(destination) == next(iter(digests))
+          check_arch_and_minimum(destination)
+          print(f"{variant} staged actual built dylib {source} -> {destination}, SHA256 {sha(destination)}; users {users}")
+
+          # Verify compiler-produced PlatformMac object containing the affected stock code;
+          # SwiftBuild can emit per-file or merged module objects in a given build mode.
+          objects = [p for p in scratch.rglob("MacSystemServices.o") if p.is_file()]
+          if not objects:
+              objects = [p for name in ("PlatformMac_Module.o", "PlatformMac.o") for p in scratch.rglob(name) if p.is_file()]
+          assert objects, (variant, "PlatformMac compiled object missing")
+          for p in sorted(set(objects)):
+              assert p.resolve().is_relative_to(scratch)
+              check_arch_and_minimum(p)
+          print(f"{variant}: four actual native XCTest executables and PlatformMac compiled object verified")
+          PY_STAGE
+          echo "529aa295faa1ca0ed43f166f5c0175345ce9d2fa56435c48778def95b9022748  $staging" | shasum -a 256 -c
+          scratch="$RUNNER_TEMP/tga-native-package-spm"
+          test ! -e "$scratch"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          xcrun swift build --build-tests --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            --build-system swiftbuild --triple "$TEST_MACOS_TRIPLE" --jobs 2 2>&1 | tee "$RUNNER_TEMP/tga-native-build.log"
+          python3 "$staging" "$scratch" identical-Mac-graph | tee "$RUNNER_TEMP/tga-native-stage.log"
+          cat "$RUNNER_TEMP/tga-native-stage.log" >> "$GITHUB_STEP_SUMMARY"
+          export TGA_NATIVE_PACKAGE_OUTPUT="$RUNNER_TEMP/tga-native-package-observations.jsonl"
+          test ! -e "$TGA_NATIVE_PACKAGE_OUTPUT"
+          xcrun swift test --skip-build --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            --build-system swiftbuild --triple "$TEST_MACOS_TRIPLE" --jobs 2 --parallel --num-workers 1 \
+            --filter 'TgaNativePackageParityProbe.testNativeTGAParity' \
+            --xunit-output "$RUNNER_TEMP/tga-native-package.xml" 2>&1 | tee "$RUNNER_TEMP/tga-native-package.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Require actual focused execution and complete 66-mode observations
+        run: |
+          set -euo pipefail
+          python3 - <<'PY_RESULT'
+          import json, os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])
+          xml=ET.parse(root/"tga-native-package.xml")
+          cases=xml.findall(".//testcase")
+          assert len(cases)==1, [(c.attrib) for c in cases]
+          case=cases[0]
+          assert re.split(r"[./]", case.attrib.get("name", ""))[-1]=="testNativeTGAParity", case.attrib
+          assert all(case.find(k) is None for k in ("failure","error","skipped")), case.attrib
+          # The XCTest writes these actual observations itself; not merely stdout
+          # (SwiftPM parallel XCTest stdout for passing cases may be suppressed).
+          rows=[json.loads(line) for line in (root/"tga-native-package-observations.jsonl").read_text().splitlines()]
+          for row in rows: print("TGA_NATIVE_PACKAGE " + json.dumps(row,sort_keys=True,separators=(",",":")))
+          fixtures={f"candidate-raw-{v}-{y}-{x}" for v in ("v2","legacy") for y in ("top","bottom") for x in ("left","right")} | {"candidate-rle","candidate-alpha","candidate-unused-alpha"}
+          modes={"probe","ordinary-full","preserve-transform-true","preserve-transform-false","default-thumbnail4096","thumbnail2"}
+          assert len(rows)==66, (len(rows),"missing actual native case output")
+          assert {(r["fixture"],r["mode"]) for r in rows}=={(f,m) for f in fixtures for m in modes}
+          assert all(r["direct"]==r["headlessClient"] for r in rows)
+          positive=next(r["direct"] for r in rows if r["fixture"]=="candidate-raw-v2-top-left" and r["mode"]=="ordinary-full")
+          assert positive["decoded"] and positive["type"]=="com.truevision.tga-image" and (positive["originalWidth"],positive["originalHeight"])==(3,2)
+          print("Actual focused native XCTest: 1/1, no skips; 11 exact Tga fixtures x 6 modes = 66 direct/headless-client observations")
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+              f.write("\nActual focused native XCTest: **1/1**, no skips; **66/66** exact direct/headless-client fields. The native source graph was proved identical between these revisions, so only one fresh build ran. No full-suite or signed app result.\n")
+              f.write("\n### Exact native ordinary-full then thumbnail2 results\n\n````json\n")
+              for row in rows:
+                  if row["mode"] in {"ordinary-full","thumbnail2"}: f.write(json.dumps(row,sort_keys=True)+"\n")
+              f.write("````\n")
+          PY_RESULT
