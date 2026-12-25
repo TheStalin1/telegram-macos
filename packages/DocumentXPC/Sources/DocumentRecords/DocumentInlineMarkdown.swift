@@ -33,12 +33,9 @@ public struct DocumentInlineMarkdown: Codable {
         let units = Array(text.utf16)
         guard units.count <= DocumentTextPolicy.maximumTextUnits, !units.contains(0xfffc) else { return false }
         var end = 0
-        func boundary(_ index: Int) -> Bool {
-            index == 0 || index == units.count || !(0xdc00...0xdfff).contains(units[index]) || !(0xd800...0xdbff).contains(units[index - 1])
-        }
         for entity in entities {
             guard entity.range.lowerBound >= end, entity.range.upperBound <= units.count, !entity.range.isEmpty,
-                  boundary(entity.range.lowerBound), boundary(entity.range.upperBound) else { return false }
+                  DocumentUTF16.boundary(entity.range.lowerBound, in: units), DocumentUTF16.boundary(entity.range.upperBound, in: units) else { return false }
             switch entity.type {
             case let .TextUrl(url): guard DocumentTextPolicy.safeLink(url) != nil else { return false }
             case let .Pre(language): guard (language?.utf8.count ?? 0) <= 256 else { return false }
