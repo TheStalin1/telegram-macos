@@ -15,7 +15,13 @@ import TelegramMedia
 
 final class StartFolder {
     static let name = Bundle.main.object(forInfoDictionaryKey: "DataFolder") as? String
-    static let home = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(name ?? "Telegram Desktop Loom")
+    static let home = defaultHome(in: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask), name: name)
+    struct MissingHome: Error, CustomStringConvertible { let description = "No application support directory; specify --root <folder>." }
+    static func defaultHome(in directories: [URL], name: String?) -> URL? { directories.first?.appendingPathComponent(name ?? "Telegram Desktop Loom") }
+    static func requireHome(_ home: URL?) throws -> URL {
+        guard let home else { throw MissingHome() }
+        return home
+    }
     private static let own = "telegram.folder", kept: Set<String> = [own, "lock", "links.socket"]
 
     let url: URL, key: AppEncryptionParameters, encryption: ValueBoxEncryptionParameters?
@@ -49,7 +55,7 @@ final class StartFolder {
 
     static func isOwn(_ folder: URL) -> Bool { isHome(folder) || PlatformFiles.kind(folder.appendingPathComponent(own)) == .file }
 
-    private static func isHome(_ folder: URL) -> Bool { folder.standardizedFileURL.path == home.standardizedFileURL.path }
+    static func isHome(_ folder: URL, home: URL? = StartFolder.home) -> Bool { folder.standardizedFileURL.path == home?.standardizedFileURL.path }
 
     var relaunches: Bool { Self.isHome(url) }
 

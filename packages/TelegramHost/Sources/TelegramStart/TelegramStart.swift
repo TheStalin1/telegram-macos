@@ -21,7 +21,7 @@ public final class TelegramStart {
     private var lock: StartLock?
     private var waiting: [(StartApp) -> Void] = []
 
-    public static var home: URL { StartFolder.home }
+    public static var home: URL { get throws { try StartFolder.requireHome(StartFolder.home) } }
     public static var hasOwnFolder: Bool { StartFolder.name != nil }
 
     static func isLink(_ argument: String) -> Bool { argument.lowercased().hasPrefix("tg:") }
