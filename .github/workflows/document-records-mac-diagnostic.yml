@@ -1,0 +1,273 @@
+name: DocumentRecords Mac normal-floor diagnosis and supplemental native parity
+# Fork-only diagnostic. Never merge this workflow into the product.
+on:
+  push:
+    branches: [dot-document-records-mac-diagnostic]
+    paths: [.github/workflows/document-records-mac-diagnostic.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: document-records-mac-diagnostic-pinned-check
+  cancel-in-progress: false
+jobs:
+  document-records:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-document-records-mac-diagnostic' && github.event.repository.private == false
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE_SHA: b16a812723fde80946a386e649c4aa4413784014
+      CANDIDATE_SHA: d62ec0be57e68a5ef4cec9f198ec873538818525
+      CANDIDATE_TREE: c8f342c27287a81c1e6d8ced743bb349fce8ad00
+      LOOM_SHA: 2f937cd393fc6c60fe5b44897e75e08e717b80ac
+      DICTATOR_SHA: f780baafd3a8a3a650ea7763d68de0058f640b03
+      CANDIDATE_EXPECTED_BLOBS: '{"packages/DocumentXPC/Sources/DocumentRecords/DocumentAttributedText.swift":"f2b0ff91dd1d3ff8098b38caa719d24babaad525","packages/DocumentXPC/Sources/DocumentRecords/DocumentInlineMarkdown.swift":"cb6282982ad5bf312a4e67529feb003c41ed02b2","packages/DocumentXPC/Sources/DocumentRecords/DocumentMarkdownText.swift":"e37a7828c68b2e9e9ecaf6366164c232b01b7ebb","packages/DocumentXPC/Sources/DocumentRecords/DocumentTextPolicy.swift":"09ef4bae667d38db4ce18ffa67946f7eaea642d0","packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentMarkdownTextTests.swift":"ad092821790b77be1f2d85435225d201d6eb34db"}'
+      BASE_EXPECTED_BLOBS: '{"packages/DocumentXPC/Sources/DocumentRecords/DocumentAttributedText.swift":"d5cb184a85b64b02c9e1235ac5a8528a4ccfdb91","packages/DocumentXPC/Sources/DocumentRecords/DocumentInlineMarkdown.swift":"c34d94faf003c2a6c9f5e75b985241d123aefa78","packages/DocumentXPC/Sources/DocumentRecords/DocumentMarkdownText.swift":"675cda2412982cedfe788a25a02f359fa7150e28","packages/DocumentXPC/Sources/DocumentRecords/DocumentTextPolicy.swift":"1a6b3b8d4586b084483f971aeb58b8602fe9ee16","packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentMarkdownTextTests.swift":"35e29f27aee225e3d67804dd1074df7e9da568f6"}'
+      NATIVE: mac-portable
+      TEST_MACOS_TRIPLE: x86_64-apple-macosx13.0
+      LOOM_PORTABLE: "1"
+    steps:
+      - name: Verify native Intel runner and Xcode
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          mkdir -p "$RUNNER_TEMP/document-evidence"
+          test -d /Applications/Xcode_26.6.app/Contents/Developer
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          { sw_vers; uname -a; df -h; xcodebuild -version; xcrun swift --version; } | tee "$RUNNER_TEMP/document-evidence/machine.log"
+          grep -Fx 'Xcode 26.6' "$RUNNER_TEMP/document-evidence/machine.log"
+          grep -Fx 'Build version 17F113' "$RUNNER_TEMP/document-evidence/machine.log"
+          printf 'DEVELOPER_DIR=%s\n' "$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          echo "Native Mac, official LOOM_PORTABLE=1 graph. Full Apple helper and 10.13 runtime are NOT tested."
+      - name: Checkout the immutable candidate and base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: app
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 64
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitmodules
+            /packages/
+            /tools/
+            /Resources/data/
+            /Telegram-Mac/en.lproj/Localizable.strings
+      - name: Verify the exact candidate, production deletion, and pinned dependencies
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse "$BASE_SHA:packages/Loom")" = "$LOOM_SHA"
+          test "$(git rev-parse HEAD:tools/agent-harness)" = "$DICTATOR_SHA"
+          test "$(git rev-parse "$BASE_SHA:tools/agent-harness")" = "$DICTATOR_SHA"
+          git diff --check "$BASE_SHA" "$CANDIDATE_SHA"
+          git diff --stat "$BASE_SHA" "$CANDIDATE_SHA" | tee "$RUNNER_TEMP/document-evidence/diff.log"
+          python3 - <<'PY' | tee -a "$RUNNER_TEMP/document-evidence/diff.log"
+          import json, os, re, subprocess
+          from pathlib import Path
+          base, candidate = os.environ['BASE_SHA'], os.environ['CANDIDATE_SHA']
+          new, old = map(lambda key: json.loads(os.environ[key]), ('CANDIDATE_EXPECTED_BLOBS', 'BASE_EXPECTED_BLOBS'))
+          src = 'packages/DocumentXPC/Sources/DocumentRecords/'
+          tests = 'packages/DocumentXPC/Tests/DocumentRecordsTests/'
+          expected = {src+name+'.swift' for name in ('DocumentAttributedText','DocumentInlineMarkdown','DocumentMarkdownText','DocumentTextPolicy')} | {tests+'DocumentMarkdownTextTests.swift'}
+          def git(*args): return subprocess.check_output(['git', *args], text=True).strip()
+          assert set(new) == set(old) == expected, (new, old)
+          assert set(git('diff','--name-only',base,candidate).splitlines()) == expected
+          for path in expected:
+              assert re.fullmatch('[a-f0-9]{40}', new[path]) and re.fullmatch('[a-f0-9]{40}', old[path]), path
+              assert git('rev-parse', f'{candidate}:{path}') == new[path], path
+              assert git('rev-parse', f'{base}:{path}') == old[path], path
+              assert git('hash-object', path) == new[path], path
+          lines = [line.split('\t') for line in git('diff','--numstat',base,candidate).splitlines()]
+          production = sum(int(add)-int(remove) for add,remove,path in lines if path.startswith(src))
+          assert production < 0, production
+          print('Exact five reviewed source/test changes; production net Swift lines', production)
+          names = re.compile(r'\bfunc\s+(test\w+)\s*\(')
+          current = sorted(name for p in Path(tests).glob('*.swift') for name in names.findall(p.read_text()))
+          baseline = sorted(name for p in Path(tests).glob('*.swift') for name in names.findall(git('show',base+':'+str(p))))
+          assert len(baseline) == 40 and len(set(baseline)) == 40, baseline
+          assert len(current) == 41 and set(baseline) < set(current) and len(set(current)) == 41, current
+          assert 'testAllTextRecordsUseUTF16ScalarBoundaries' in current
+          (Path(os.environ['RUNNER_TEMP'])/'document-evidence'/'expected-record-tests.txt').write_text('\n'.join(current)+'\n')
+          PY
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          test -d tools/agent-harness/Packages
+          test -z "$(git status --porcelain --untracked-files=no)"
+          { git ls-tree HEAD packages/Loom tools/agent-harness; git rev-parse HEAD; git show -s --format=%s HEAD; } | tee "$RUNNER_TEMP/document-evidence/pins.log"
+      - name: Exact stock and candidate target builds plus original-floor graph diagnosis
+        working-directory: app
+        run: |
+          set -euo pipefail
+          unset MACOSX_DEPLOYMENT_TARGET
+          d="$RUNNER_TEMP/document-evidence"
+          scratch="$RUNNER_TEMP/document-normal"
+          pkg=packages/DocumentXPC
+          manifest="$pkg/Package.swift"
+          blocker="$pkg/Sources/DocumentTextCore/DocumentMarkdownInlines.swift"
+          test "$(git hash-object "$manifest")" = 39179d313163b58f5996e1a745617f13626edab8
+          test "$(git hash-object "$blocker")" = 4b767d0dfe8409292372d7dd6213e95a5c30aa7c
+          grep -F 'platforms: [.macOS(.v10_13)]' "$manifest"
+          xcrun swift package --package-path "$pkg" --scratch-path "$scratch" --manifest-cache none dump-package > "$d/manifest.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          m=json.loads((Path(os.environ['RUNNER_TEMP'])/'document-evidence'/'manifest.json').read_text())
+          targets={t['name']:t['type'] for t in m['targets']}
+          assert {'DocumentRecords','DocumentContactCore','DocumentTextCore','DocumentMessages','DocumentImportCore','DocumentClientCore'} <= targets.keys()
+          assert {'DocumentRecordsTests','DocumentClientCoreTests','DocumentTextCoreTests','DocumentMessagesTests','DocumentImportCoreTests'} <= targets.keys()
+          assert not {'DocumentXPC','DocumentNative','DocumentServer','DocumentXPCTests','DocumentProcessTests'} & targets.keys()
+          print(targets, m['platforms'])
+          assert any(p['platformName']=='macos' and p['version']=='10.13' for p in m['platforms'])
+          PY
+          # Actual original candidate and stock files, including original stock tests.
+          for phase in stock candidate; do
+            ref="$BASE_SHA"
+            if [ "$phase" = candidate ]; then ref="$CANDIDATE_SHA"; fi
+            git restore --source="$ref" --worktree -- "$pkg"
+            test -z "$(git diff --name-only "$ref")"
+            test "$(git hash-object "$manifest")" = 39179d313163b58f5996e1a745617f13626edab8
+            test "$(git hash-object "$blocker")" = 4b767d0dfe8409292372d7dd6213e95a5c30aa7c
+            status=0
+            xcrun swift build --package-path "$pkg" --scratch-path "$scratch" \
+              -c release -Xswiftc -enable-testing --jobs 2 --target DocumentRecords 2>&1 | tee "$d/$phase-normal-target.log" || status=$?
+            echo "$status" > "$d/$phase-normal-target.exit"
+            # Exactly the prior official portable test invocation; filtering does not narrow the build graph.
+            status=0
+            xcrun swift test --package-path "$pkg" --scratch-path "$scratch" \
+              -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
+              --filter DocumentRecordsTests --xunit-output "$d/$phase-normal.xml" 2>&1 | tee "$d/$phase-normal.log" || status=$?
+            echo "$status" > "$d/$phase-normal.exit"
+            grep -E "DocumentMarkdownInlines\.swift:121:37: error:.*utf8.*only available in macOS 10\.15 or newer" "$d/$phase-normal.log" > "$d/$phase-normal-floor-error.log" || true
+            # Dedicated diagnostics are retained, but the build tree is disposable.
+            rm -rf "$scratch"
+          done
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "Original floor results (exit codes): stock/candidate target and full test build"
+          for file in "$d"/*-normal*.exit; do echo "$(basename "$file") $(cat "$file")"; done
+          cat "$d"/*-normal-floor-error.log
+      - name: Supplemental explicit macOS 13 native paired tests with unchanged package manifests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          unset MACOSX_DEPLOYMENT_TARGET
+          d="$RUNNER_TEMP/document-evidence"
+          scratch="$RUNNER_TEMP/document-modern"
+          pkg=packages/DocumentXPC
+          src="$pkg/Sources/DocumentRecords"
+          test_path="$pkg/Tests/DocumentRecordsTests/DocumentMarkdownTextTests.swift"
+          # SwiftBuild accepts a versioned Darwin triple as a deployment-target override.
+          # Check actual Mach-O executable minimum and object architecture. No manifest/source stubs.
+          for phase in candidate stock; do
+            if [ "$phase" = stock ]; then
+              git restore --source="$BASE_SHA" --worktree -- "$src"
+              test "$(git diff --name-only "$BASE_SHA")" = "$test_path"
+            else
+              test -z "$(git status --porcelain --untracked-files=no)"
+            fi
+            test "$(git hash-object "$pkg/Package.swift")" = 39179d313163b58f5996e1a745617f13626edab8
+            test "$(git hash-object "$test_path")" = ad092821790b77be1f2d85435225d201d6eb34db
+            test "$(git hash-object "$pkg/Sources/DocumentTextCore/DocumentMarkdownInlines.swift")" = 4b767d0dfe8409292372d7dd6213e95a5c30aa7c
+            status=0
+            xcrun swift test --package-path "$pkg" --scratch-path "$scratch" \
+              --build-system swiftbuild --triple "$TEST_MACOS_TRIPLE" \
+              --jobs 2 --parallel --num-workers 1 --filter DocumentRecordsTests \
+              --xunit-output "$d/$phase-modern-records.xml" 2>&1 | tee "$d/$phase-modern-records.log" || status=$?
+            echo "$status" > "$d/$phase-modern-records.exit"
+            if [ "$status" -eq 0 ]; then
+              find "$scratch" -type f -path '*/DocumentXPCPackageTests.xctest/Contents/MacOS/DocumentXPCPackageTests' > "$d/$phase-test-binary.txt"
+              test "$(wc -l < "$d/$phase-test-binary.txt" | tr -d ' ')" = 1
+              binary=$(cat "$d/$phase-test-binary.txt")
+              test "$(lipo -archs "$binary")" = x86_64
+              xcrun otool -l "$binary" > "$d/$phase-test-binary-otool.log"
+              grep -E '^[[:space:]]*minos[[:space:]]+13\.0(\.0)?$' "$d/$phase-test-binary-otool.log"
+              find "$scratch" -type f -name 'DocumentMarkdownInlines.o' > "$d/$phase-textcore-objects.txt"
+              if [ ! -s "$d/$phase-textcore-objects.txt" ]; then find "$scratch" -type f -name 'DocumentTextCore.o' > "$d/$phase-textcore-objects.txt"; fi
+              test -s "$d/$phase-textcore-objects.txt"
+              while IFS= read -r object; do
+                test "$(lipo -archs "$object")" = x86_64
+                xcrun otool -l "$object" >> "$d/$phase-textcore-object-otool.log"
+              done < "$d/$phase-textcore-objects.txt"
+              grep -E '^[[:space:]]*minos[[:space:]]+13\.0(\.0)?$' "$d/$phase-textcore-object-otool.log"
+              status=0
+              xcrun swift test --package-path "$pkg" --scratch-path "$scratch" \
+                --build-system swiftbuild --triple "$TEST_MACOS_TRIPLE" --skip-build \
+                --jobs 2 --parallel --num-workers 1 --xunit-output "$d/$phase-modern-all.xml" \
+                2>&1 | tee "$d/$phase-modern-all.log" || status=$?
+              echo "$status" > "$d/$phase-modern-all.exit"
+            fi
+          done
+          git restore --source="$CANDIDATE_SHA" --worktree -- "$src"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Report only verified Mac results and gate the diagnostic
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          d=Path(os.environ['RUNNER_TEMP'])/'document-evidence'
+          expected=(d/'expected-record-tests.txt').read_text().splitlines()
+          errors=[]
+          lines=['Native Intel macOS; official portable package, not full Apple helper or 10.13 runtime.']
+          def check(condition,message):
+              if not condition: errors.append(message)
+          def exitcode(path):
+              return int(path.read_text()) if path.exists() else None
+          def cases(path):
+              if not path.exists(): return None
+              result={}
+              for c in ET.parse(path).iter('testcase'):
+                  key=(c.attrib.get('classname',''),c.attrib['name'])
+                  assert key not in result, key
+                  result[key]=next((t for t in ('failure','error','skipped') if c.find(t) is not None),'pass')
+              return result
+          results={}
+          for phase in ('stock','candidate'):
+              target=exitcode(d/f'{phase}-normal-target.exit')
+              normal=exitcode(d/f'{phase}-normal.exit')
+              exact_error=(d/f'{phase}-normal-floor-error.log').stat().st_size>0
+              lines.append(f'{phase}: unchanged 10.13 manifest DocumentRecords target exit={target}; original portable test graph exit={normal}; exact known upstream floor diagnostic={exact_error}.')
+              check(target==0, f'{phase} actual DocumentRecords target did not build at official floor')
+              check(normal is not None and normal!=0 and exact_error, f'{phase} original-floor graph did not reproduce exact known diagnostic')
+              focused=cases(d/f'{phase}-modern-records.xml')
+              allcases=cases(d/f'{phase}-modern-all.xml')
+              for label,result in [('records',focused),('all',allcases)]:
+                  status=exitcode(d/f'{phase}-modern-{label}.exit')
+                  if result is None:
+                      lines.append(f'{phase} supplemental 13.0 {label}: no recorded tests; command exit={status}.')
+                      errors.append(f'{phase} supplemental {label} did not run')
+                      continue
+                  counts={s:sum(v==s for v in result.values()) for s in ('pass','failure','error','skipped')}
+                  lines.append(f'{phase} supplemental 13.0 {label}: {counts}; total={len(result)}; command exit={status}.')
+                  check(status==0 and counts['pass']==len(result), f'{phase} supplemental {label} not all green')
+                  names=[re.split(r'[./]',k[1])[-1] for k in result]
+                  if label=='records': check(sorted(names)==expected, f'{phase} wrong focused test inventory: {names}')
+                  else: check(set(expected)<=set(names) and len(names)>len(expected), f'{phase} full available graph missing real tests')
+              results[phase]=(focused,allcases)
+          check(results['stock']==results['candidate'], 'Native stock/candidate test case identities or outcomes differ')
+          lines.append('Supplemental 13.0 uses unchanged manifest and explicit SwiftBuild triple; Mach-O target verified. No official floor green claim.')
+          lines += ['Blocker: '+e for e in errors]
+          summary='\n'.join(lines)+'\n'
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write(summary)
+          assert not errors, errors
+          PY
+      - name: Upload evidence from actual commands
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: document-records-mac-diagnostic-evidence
+          path: ${{ runner.temp }}/document-evidence/
+          if-no-files-found: warn
+          retention-days: 7
