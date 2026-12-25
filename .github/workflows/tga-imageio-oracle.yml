@@ -1,0 +1,268 @@
+name: Native macOS ImageIO Targa reference oracle
+# Fork CI only; standalone native ImageIO reference, not a product/helper test.
+on:
+  push:
+    branches: [dot-tga-mac-oracle-ci]
+    paths: [.github/workflows/tga-imageio-oracle.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  native-imageio-reference:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-tga-mac-oracle-ci' && github.event.repository.private == false
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Run real Mac ImageIO reference on deterministic TGA fixtures
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sw_vers
+          xcodebuild -version
+          xcrun swift --version
+          cat > "$RUNNER_TEMP/TgaImageIOOracle.swift" <<'SWIFT_SOURCE'
+          import Foundation
+          #if canImport(ImageIO) && canImport(CoreGraphics)
+          import ImageIO
+          import CoreGraphics
+          #endif
+
+          struct Fixture {
+              let name: String
+              let data: Data
+              let description: String
+          }
+
+          func le16(_ x: Int) -> [UInt8] { [UInt8(truncatingIfNeeded: x), UInt8(truncatingIfNeeded: x >> 8)] }
+          func le32(_ x: Int) -> [UInt8] { le16(x) + le16(x >> 16) }
+          let footerSignature = Array("TRUEVISION-XFILE.".utf8) + [0]
+
+          struct Pixel: Equatable {
+              var r, g, b, a: UInt8
+              init(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255) { (self.r, self.g, self.b, self.a) = (r,g,b,a) }
+              var bgr: [UInt8] { [b,g,r] }
+              var bgra: [UInt8] { [b,g,r,a] }
+              var packed15: Int { (Int(r >> 3) << 10) | (Int(g >> 3) << 5) | Int(b >> 3) }
+          }
+
+          let red = Pixel(255,0,0), green = Pixel(0,255,0), blue = Pixel(0,0,255)
+          let yellow = Pixel(255,255,0), white = Pixel(255,255,255), black = Pixel(0,0,0)
+          let purple = Pixel(255,0,255,128), cyan = Pixel(0,255,255,64), transparent = Pixel(255,255,0,0)
+          // Spatially asymmetric, at least one RLE repetition and literal per row.
+          let opaqueRows = [[red,red,green,blue], [yellow,white,white,black], [blue,green,black,black]]
+          let alphaRows = [[red,red,purple,cyan], [white,transparent,transparent,green], [cyan,black,blue,blue]]
+          let grayscaleRows: [[UInt8]] = [[0,0,85,255],[170,255,255,85],[255,170,0,0]]
+
+          func ordered<T>(_ rows: [[T]], top: Bool, right: Bool) -> [[T]] {
+              let vertical = top ? rows : Array(rows.reversed())
+              return right ? vertical.map { Array($0.reversed()) } : vertical
+          }
+
+          func encodedRows(_ rows: [[[UInt8]]], rle: Bool) -> [UInt8] {
+              var bytes: [UInt8] = []
+              for row in rows {
+                  if !rle { for pixel in row { bytes += pixel }; continue }
+                  var cursor = 0
+                  while cursor < row.count {
+                      var run = 1
+                      while cursor + run < row.count && row[cursor+run] == row[cursor] && run < 128 { run += 1 }
+                      if run > 1 { bytes.append(UInt8(0x80 | (run-1))); bytes += row[cursor]; cursor += run }
+                      else {
+                          var count = 1
+                          while cursor + count < row.count && count < 128 {
+                              let next = cursor + count
+                              if next + 1 < row.count && row[next] == row[next+1] { break }
+                              count += 1
+                          }
+                          bytes.append(UInt8(count-1)); for i in cursor..<(cursor+count) { bytes += row[i] }; cursor += count
+                      }
+                  }
+              }
+              return bytes
+          }
+
+          func makeTGA(rows: [[[UInt8]]], type: Int, depth: Int, attributes: Int = 0,
+                       top: Bool = false, right: Bool = false, rle: Bool = false, footer: Bool = true,
+                       palette: [[UInt8]] = [], paletteFirst: Int = 0, paletteDepth: Int = 0,
+                       extensionType: Int? = nil, gamma: (Int, Int)? = nil, id: [UInt8] = []) -> Data {
+              let height = rows.count, width = rows.first!.count
+              precondition(width > 0 && height > 0 && rows.allSatisfy { $0.count == width })
+              var header: [UInt8] = [UInt8(id.count), palette.isEmpty ? 0 : 1, UInt8(type + (rle ? 8 : 0))]
+              header += le16(paletteFirst) + le16(palette.count) + [UInt8(paletteDepth)]
+              header += le16(0) + le16(0) + le16(width) + le16(height)
+              header += [UInt8(depth), UInt8(attributes | (top ? 0x20 : 0) | (right ? 0x10 : 0))]
+              precondition(header.count == 18)
+              var out = header + id
+              for entry in palette { out += entry }
+              out += encodedRows(ordered(rows, top: top, right: right), rle: rle)
+              if footer {
+                  var offset = 0
+                  if let extensionType {
+                      offset = out.count
+                      var ext = [UInt8](repeating: 0, count: 495)
+                      ext.replaceSubrange(0..<2, with: le16(495))
+                      if let gamma {
+                          ext.replaceSubrange(478..<480, with: le16(gamma.0))
+                          ext.replaceSubrange(480..<482, with: le16(gamma.1))
+                      }
+                      ext[494] = UInt8(extensionType)
+                      out += ext
+                  }
+                  out += le32(offset) + le32(0) + footerSignature
+              }
+              return Data(out)
+          }
+
+          func replace(_ bytes: Data, at: Int, with: [UInt8]) -> Data {
+              var b = bytes; b.replaceSubrange(at..<(at+with.count), with: with); return b
+          }
+
+          func fixtures() -> [Fixture] {
+              var all: [Fixture] = []
+              func add(_ name: String, _ description: String, _ data: Data) { all.append(Fixture(name: name, data: data, description: description)) }
+              for footer in [true,false] { for rle in [false,true] { for top in [true,false] { for right in [false,true] {
+                  let flags = "\(footer ? "v2" : "legacy")-\(rle ? "rle" : "raw")-\(top ? "top" : "bottom")-\(right ? "right" : "left")"
+                  add("true24-\(flags)", "24-bit BGR true color; canonical asymmetric 4x3; raw/RLE and origin flags", makeTGA(rows: opaqueRows.map { $0.map(\.bgr) }, type: 2, depth: 24, top: top, right: right, rle: rle, footer: footer))
+                  add("true32-\(flags)", "32-bit BGRA true color, descriptor alpha=8; canonical asymmetric 4x3", makeTGA(rows: alphaRows.map { $0.map(\.bgra) }, type: 2, depth: 32, attributes: 8, top: top, right: right, rle: rle, footer: footer))
+              } } } }
+              for rle in [false,true] { for depth in [15,16] {
+                  let attr = depth == 16 ? 1 : 0
+                  let pp = alphaRows.map { $0.map { p in le16(p.packed15 | (attr != 0 && p.a >= 128 ? 0x8000 : 0)) } }
+                  add("true\(depth)-\(rle ? "rle" : "raw")", "RGB555 / optional high alpha bit; descriptor attributes \(attr)", makeTGA(rows: pp, type: 2, depth: depth, attributes: attr, top: true, rle: rle))
+              } }
+              for rle in [false,true] { for depth in [8,16] {
+                  let pp = grayscaleRows.enumerated().map { y, row in row.enumerated().map { x, g -> [UInt8] in depth == 8 ? [g] : [g, alphaRows[y][x].a] } }
+                  add("gray\(depth)-\(rle ? "rle" : "raw")", "gray luminance\(depth == 16 ? "+alpha8" : "8")", makeTGA(rows: pp,type: 3,depth: depth,attributes: depth == 16 ? 8 : 0,top: true,rle: rle))
+              } }
+              let indexes = [[[UInt8(7)],[7],[8],[9]],[[10],[9],[9],[7]],[[8],[7],[10],[10]]]
+              for pe in [15,16,24,32] { for indexDepth in [8,16] { for rle in [false,true] {
+                  let colors = [red,green,blue,purple]
+                  let palette = colors.map { p -> [UInt8] in
+                      if pe == 24 { return p.bgr }; if pe == 32 { return p.bgra }
+                      return le16(p.packed15 | (pe == 16 && p.a >= 128 ? 0x8000 : 0))
+                  }
+                  let ix = indexes.map { $0.map { indexDepth == 8 ? $0 : le16(Int($0[0])) } }
+                  add("indexed\(indexDepth)-map\(pe)-\(rle ? "rle" : "raw")", "palette first index 7, 4 entries, index depth \(indexDepth), entry depth \(pe)", makeTGA(rows: ix, type: 1, depth: indexDepth, attributes: 0, top:true,rle:rle,palette:palette,paletteFirst:7,paletteDepth:pe))
+              } } }
+              for attr in [0,8] { for ext in [0,1,2,3,4] {
+                  let rows = ext == 4 ? alphaRows.map { $0.map { px -> [UInt8] in
+                      [UInt8((Int(px.b)*Int(px.a)+127)/255),UInt8((Int(px.g)*Int(px.a)+127)/255),UInt8((Int(px.r)*Int(px.a)+127)/255),px.a] } } : alphaRows.map { $0.map(\.bgra) }
+                  add("alpha-descriptor\(attr)-extension\(ext)", "TGA 2.0 extension attribute type \(ext); descriptor attributes \(attr); type 4 uses pre-associated input", makeTGA(rows:rows,type:2,depth:32,attributes:attr,top:true,extensionType:ext))
+              } }
+              add("true24-gamma22", "TGA 2.0 extension gamma 22/10", makeTGA(rows:opaqueRows.map{$0.map(\.bgr)},type:2,depth:24,top:true,extensionType:0,gamma:(22,10)))
+              add("true24-image-id", "TGA image ID of 5 bytes", makeTGA(rows:opaqueRows.map{$0.map(\.bgr)},type:2,depth:24,top:true,id:Array("HELLO".utf8)))
+              // Byte-identical to current TruevisionTargaProcessTests.testTGAFileThroughConfinedHelper.
+              let candidateRows = [[red,green,blue],[white,black,yellow]]
+              for footer in [true,false] { for top in [true,false] { for right in [false,true] {
+                  let flags = "\(footer ? "v2" : "legacy")-\(top ? "top" : "bottom")-\(right ? "right" : "left")"
+                  add("candidate-raw-\(flags)", "Current actual helper test: 3x2 24-bit, ID AB, exact bytes", makeTGA(rows:candidateRows.map {$0.map(\.bgr)},type:2,depth:24,top:top,right:right,footer:footer,id:[65,66]))
+              } } }
+              add("candidate-rle", "Current actual helper test: literal RGB packet 3 then repeated white packet 3", makeTGA(rows:[[red,green,blue],[white,white,white]].map {$0.map(\.bgr)},type:2,depth:24,top:true,rle:true))
+              let actualAlpha = [[Pixel(255,0,0,128),Pixel(0,255,0,0),blue],[Pixel(255,255,255,64),Pixel(0,0,0,17),yellow]]
+              add("candidate-alpha", "Current actual helper test: 32-bit descriptor 0x28 with alpha 128,0,255,64,17,255", makeTGA(rows:actualAlpha.map {$0.map(\.bgra)},type:2,depth:32,attributes:8,top:true))
+              add("candidate-unused-alpha", "Current actual helper test: 2x1 32-bit descriptor 0x20, storage alpha 0/1", makeTGA(rows:[[Pixel(255,0,0,0),Pixel(0,255,0,1)]].map {$0.map(\.bgra)},type:2,depth:32,top:true))
+              let raw = makeTGA(rows:opaqueRows.map{$0.map(\.bgr)},type:2,depth:24,top:true,footer:false)
+              let rle = makeTGA(rows:opaqueRows.map{$0.map(\.bgr)},type:2,depth:24,top:true,rle:true,footer:false)
+              let v2 = makeTGA(rows:opaqueRows.map{$0.map(\.bgr)},type:2,depth:24,top:true)
+              add("edge-truncated-header", "control: header truncated", Data(raw.prefix(12)))
+              add("edge-truncated-raw", "control: missing last raw channel byte", Data(raw.dropLast()))
+              add("edge-truncated-rle", "control: missing last encoded channel byte", Data(rle.dropLast()))
+              add("edge-rle-overrun", "control: altered first RLE packet claims 128 pixels", replace(rle,at:18,with:[0xff]))
+              add("edge-reserved-descriptor", "control: reserved descriptor bit 7", replace(raw,at:17,with:[0xa0]))
+              add("edge-footer-bad-extension-offset", "control: extension points past EOF", replace(v2,at:v2.count-26,with:le32(0x00ffffff)))
+              add("edge-footer-signature-damaged", "control: partial truevision signature", replace(v2,at:v2.count-18,with:[0]))
+              add("edge-extra-trailing-byte", "control: legacy payload with one extra trailing byte", raw + Data([99]))
+              add("edge-non-tga", "control: other random bytes", Data(Array(0..<36)))
+              return all
+          }
+
+          func emit(_ prefix: String, _ object: [String:Any]) {
+              let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+              print(prefix + " " + String(decoding: data, as: UTF8.self))
+          }
+
+          #if canImport(ImageIO) && canImport(CoreGraphics)
+          // Match ordinary 8-bit ImageDecodeEngine rendering: sRGB, premultipliedFirst,
+          // byteOrder32Little, copy blend, high interpolation; strip row padding and convert BGRA to RGBA.
+          // This standalone oracle does not implement the optional private display-color converter/IOSurface transport.
+          func rgba(_ image: CGImage) -> [UInt8]? {
+              let w = image.width, h = image.height
+              guard w > 0, h > 0, w <= 32, h <= 32, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+              var bytes = [UInt8](repeating: 0, count:w*h*4)
+              let good = bytes.withUnsafeMutableBytes { raw -> Bool in
+                  guard let context = CGContext(data: raw.baseAddress, width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:space,bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
+                  context.setBlendMode(.copy); context.interpolationQuality = .high
+                  context.draw(image,in:CGRect(x:0,y:0,width:w,height:h)); return true
+              }
+              guard good else { return nil }
+              for i in stride(from:0,to:bytes.count,by:4) { bytes.swapAt(i,i+2) }
+              return bytes
+          }
+          func observation(_ f: Fixture) -> [String:Any] {
+              var o: [String:Any] = ["fixture": f.name]
+              guard let source = CGImageSourceCreateWithData(f.data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary) else { o["source"] = false; return o }
+              o["source"] = true
+              o["type"] = CGImageSourceGetType(source) as String? ?? "nil"
+              o["sourceStatus"] = CGImageSourceGetStatus(source).rawValue
+              o["count"] = CGImageSourceGetCount(source)
+              if let raw = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any] {
+                  o["rawWidth"] = raw[kCGImagePropertyPixelWidth as String] as? Int
+                  o["rawHeight"] = raw[kCGImagePropertyPixelHeight as String] as? Int
+                  o["rawOrientation"] = raw[kCGImagePropertyOrientation as String] as? Int
+                  o["effectiveOrientation"] = raw[kCGImagePropertyOrientation as String] as? Int ?? 1
+                  o["rawDepth"] = raw[kCGImagePropertyDepth as String] as? Int
+                  o["rawHasAlpha"] = raw[kCGImagePropertyHasAlpha as String] as? Bool
+              }
+              func result(_ image: CGImage?) -> [String:Any] {
+                  guard let image, let bytes=rgba(image) else { return ["decoded":false] }
+                  return ["decoded":true,"width":image.width,"height":image.height,"bitsPerComponent":image.bitsPerComponent,"alphaInfo":image.alphaInfo.rawValue,"opaque": [CGImageAlphaInfo.none,.noneSkipFirst,.noneSkipLast].contains(image.alphaInfo),"colorSpace": String(describing:image.colorSpace?.name),"rgba":bytes.map(Int.init)]
+              }
+              o["full"] = result(CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCache:false] as CFDictionary))
+              for transform in [true,false] {
+                  let settings: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:transform,kCGImageSourceThumbnailMaxPixelSize:2,kCGImageSourceShouldCache:false]
+                  o["thumbnail2Transform\(transform)"] = result(CGImageSourceCreateThumbnailAtIndex(source,0,settings as CFDictionary))
+              }
+              o["index0Status"] = CGImageSourceGetStatusAtIndex(source,0).rawValue
+              return o
+          }
+          #endif
+
+          let all = fixtures()
+          precondition(Set(all.map(\.name)).count == all.count)
+          for f in all { emit("FIXTURE", ["name":f.name,"description":f.description,"bytes":f.data.count,"base64":f.data.base64EncodedString()]) }
+          #if canImport(ImageIO) && canImport(CoreGraphics)
+          let supported = CGImageSourceCopyTypeIdentifiers() as? [String] ?? []
+          emit("NATIVE", ["imageIOListsTGA":supported.contains("com.truevision.tga-image"), "tgaTypes":supported.filter{$0.localizedCaseInsensitiveContains("tga") || $0.localizedCaseInsensitiveContains("targa")}])
+          var fullCount = 0, positive = false
+          for f in all {
+              let o = observation(f); emit("OBS",o)
+              if (o["full"] as? [String:Any])?["decoded"] as? Bool == true { fullCount += 1
+                  if f.name == "true24-v2-raw-top-left", o["type"] as? String == "com.truevision.tga-image", o["rawWidth"] as? Int == 4, o["rawHeight"] as? Int == 3 { positive = true }
+              }
+          }
+          emit("SUMMARY",["fixtureCount":all.count,"observations":all.count,"fullDecoded":fullCount,"raw24Positive":positive])
+          if !positive { exit(2) }
+          #else
+          emit("LOCAL_FIXTURES_ONLY",["fixtureCount":all.count,"nativeOracle":false])
+          #endif
+          SWIFT_SOURCE
+          mkdir -p "$RUNNER_TEMP/tga-module-cache"
+          xcrun swift -module-cache-path "$RUNNER_TEMP/tga-module-cache" "$RUNNER_TEMP/TgaImageIOOracle.swift" | tee "$RUNNER_TEMP/tga-imageio-oracle.jsonl"
+          test "$(grep -c '^FIXTURE ' "$RUNNER_TEMP/tga-imageio-oracle.jsonl")" = 88
+          test "$(grep -c '^OBS ' "$RUNNER_TEMP/tga-imageio-oracle.jsonl")" = 88
+          grep '^NATIVE ' "$RUNNER_TEMP/tga-imageio-oracle.jsonl"
+          grep '^SUMMARY ' "$RUNNER_TEMP/tga-imageio-oracle.jsonl"
+          grep '^SUMMARY .*"raw24Positive":true' "$RUNNER_TEMP/tga-imageio-oracle.jsonl"
+          {
+            echo '## Native macOS standalone ImageIO oracle'
+            echo 'Actual ImageIO decode + ordinary premultiplied sRGB RGBA normalization. This is not a package or helper run.'
+            echo 'All 88 FIXTURE and OBS JSON lines, including bytes in Base64, dimensions, orientation, full and thumbnail RGBA, are in the job log.'
+            echo ''
+            echo '```json'
+            grep '^NATIVE\|^SUMMARY' "$RUNNER_TEMP/tga-imageio-oracle.jsonl"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
