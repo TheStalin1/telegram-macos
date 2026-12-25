@@ -1,0 +1,296 @@
+name: LottiePlayer actual engine-backed native parity
+on:
+  push:
+    branches: [dot-lottieplayer-native-ci]
+    paths: [.github/workflows/lottie-native.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-parity:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-lottieplayer-native-ci' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      APP_SHA: b33c5ddcd4065d7caa2da569a92224511aa5c1c9
+      BASE_SHA: 1133afa4d9c4adb53c652f87befbc1a755a19a13
+      CANDIDATE_TREE: feeced6aa29d0dfdb26b346f13e5b19e516752c6
+      EXPECTED_OLD: '{"packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift":"32cddae75eef6d649190818a30db43f6251b449b","packages/LottiePlayer/Tests/LottiePlayerTests/LottiePlayerStateTests.swift":"743b0cf8e789a0c7001fe98791f4a0f5a34b1aff","packages/LottiePlayer/Tests/LottiePlayerTests/LottieFrameBytesTests.swift":"49c25a4eb4ecacbeaee8a79ef324542170d7cf08"}'
+      EXPECTED_NEW: '{"packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift":"9bd034fbd33db7a96c2973a0fe0c652ed1508ab0","packages/LottiePlayer/Tests/LottiePlayerTests/LottiePlayerStateTests.swift":"01b9a4b2ffbc265706a1d26bb8f413eb8ae78f06","packages/LottiePlayer/Tests/LottiePlayerTests/LottieFrameBytesTests.swift":"aec7f0350a6c3ab5228ef7aa2ec542f58669e18a"}'
+      DICTATOR_SHA: f780baafd3a8a3a650ea7763d68de0058f640b03
+      LOOM_SHA: 5b4996026f149d80a22a91003c4aceae8bc9d79e
+      IOS_SHA: d97259c9d03100d284a1a1fe1da3428795872cfc
+      MTPROTO_SHA: 21baadcd1cf22e088d8310c0d86767efb5abff77
+      WIDGET_SHA: 2af83247afa3e645f0c8d324b1564911dc63653d
+      MANIFEST_BLOB: 7aa6448c2a50e66732f9127f27dd3c596d53c882
+      BASE_TEST_COUNT: '77'
+      CANDIDATE_TEST_COUNT: '78'
+      CANDIDATE_PLAYER_TEST_COUNT: '42'
+      CANDIDATE_FRAME_TEST_COUNT: '36'
+      RUSTUP_TOOLCHAIN: '1.96.1'
+      CARGO_BUILD_JOBS: '3'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      LANGUAGE: en
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: ${{ env.APP_SHA }}
+          path: app
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 64
+      - name: Install native dependencies
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          { df -h; free -h; nproc; } | tee evidence/machine.log
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libfreetype6-dev fonts-dejavu-core fonts-noto-color-emoji dbus-x11 xauth xvfb libsecret-1-dev
+          rustup toolchain install 1.96.1 --profile minimal
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
+        with:
+          swift-version: '6.4.4'
+      - name: Verify genuine public source and exact submodules
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse HEAD:third-party/widget-sandbox)" = "$WIDGET_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$APP_SHA"
+          git diff --check "$BASE_SHA" "$APP_SHA"
+          git diff --stat "$BASE_SHA" "$APP_SHA" | tee ../evidence/diff.log
+          python3 - <<'PY'
+          import os, json, subprocess
+          from pathlib import Path
+          old, new = (json.loads(os.environ[k]) for k in ('EXPECTED_OLD', 'EXPECTED_NEW'))
+          base, candidate = os.environ['BASE_SHA'], os.environ['APP_SHA']
+          def git(*args): return subprocess.check_output(['git', *args], text=True).strip()
+          expected = {'packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift','packages/LottiePlayer/Tests/LottiePlayerTests/LottiePlayerStateTests.swift','packages/LottiePlayer/Tests/LottiePlayerTests/LottieFrameBytesTests.swift'}
+          assert set(old) == set(new) == expected, (old,new)
+          assert set(git('diff','--name-only',base,candidate).splitlines())==expected
+          for p in expected:
+              assert git('rev-parse',base+':'+p)==old[p] and git('rev-parse',candidate+':'+p)==new[p], p
+              assert git('hash-object',p)==new[p], p
+          manifest='packages/LottiePlayer/Package.swift'
+          assert git('rev-parse',base+':'+manifest)==git('rev-parse',candidate+':'+manifest)==git('hash-object',manifest)==os.environ['MANIFEST_BLOB']
+          production = [line.split('\t') for line in git('diff','--numstat',base,candidate).splitlines() if '/Sources/' in line]
+          assert sum(int(x[0])-int(x[1]) for x in production)<0, production
+          print('exact three reviewed product/test blobs; untouched package manifest and real net production line reduction')
+          PY
+          paths=(packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tlottie)
+          git submodule update --init -- "${paths[@]}"
+          for p in "${paths[@]}"; do
+            test "$(git -C "$p" rev-parse HEAD)" = "$(git rev-parse HEAD:"$p")"
+            test "$(git -C "$p" rev-parse HEAD)" = "$(git rev-parse "$BASE_SHA":"$p")"
+            printf '%s %s\n' "$p" "$(git -C "$p" rev-parse HEAD)" | tee -a ../evidence/pins.log
+          done
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          printf 'app private iOS gitlink %s\n' "$(git rev-parse HEAD:submodules/telegram-ios)" | tee -a ../evidence/pins.log
+          printf 'official public iOS fallback %s\n' "$IOS_SHA" | tee -a ../evidence/pins.log
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin --no-checkout https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$IOS_SHA"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_SHA"
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          for p in third-party/mtproto-engine third-party/td/td; do
+            test "$(git -C submodules/telegram-ios/"$p" rev-parse HEAD)" = "$(git -C submodules/telegram-ios rev-parse HEAD:"$p")"
+            printf '%s %s\n' "$p" "$(git -C submodules/telegram-ios/"$p" rev-parse HEAD)" | tee -a ../evidence/pins.log
+          done
+          test "$(git -C submodules/telegram-ios/third-party/mtproto-engine rev-parse HEAD)" = "$MTPROTO_SHA"
+          { swift --version; rustc -Vv; cargo --version; uname -a; } | tee ../evidence/toolchain.log
+          grep -F 'Swift version 6.4.4' ../evidence/toolchain.log
+          grep -F 'x86_64' ../evidence/toolchain.log
+          printf 'TELEGRAM_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+      - name: Stage actual TelegramEngine and native Rust engine
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" 2>&1 | tee ../evidence/stage.log
+          test -s "$TELEGRAM_ENGINE/Package.swift"
+          # Official staging README permits removing the downloaded Lean cache after successful stage.
+          if [ -d "$TELEGRAM_ENGINE/cache/lean-4.36.0" ]; then rm -rf "$TELEGRAM_ENGINE/cache/lean-4.36.0"; fi
+          (cd "$TELEGRAM_ENGINE"; cargo build --release --locked --manifest-path native/Cargo.toml) 2>&1 | tee ../evidence/rust.log
+          test -s "$TELEGRAM_ENGINE/native/target/release/libclient_native.a"
+          sha256sum "$TELEGRAM_ENGINE/native/target/release/libclient_native.a" "$TELEGRAM_ENGINE/native/Cargo.lock" | tee ../evidence/engine.sha256
+      - name: Inspect the genuine resolved LottiePlayer package graph
+        working-directory: app
+        run: |
+          set -euo pipefail
+          # Actual LottieRenderXPC client, MediaDecodeXPC, SharedCore/TelegramEngine
+          # graph; not the separate native call engine or Lottie render helper.
+          # The official LottiePlayer test target uses injected renderers for its scripted cases.
+          unset CLIENT_CALLS_LIBRARY
+          swift package --package-path packages/LottiePlayer --manifest-cache none show-dependencies --format json > ../evidence/package-graph.json
+          python3 - <<'PY'
+          import json, pathlib
+          graph=json.loads(pathlib.Path('../evidence/package-graph.json').read_text())
+          seen=set()
+          def walk(g):
+              seen.add(g.get('name',g.get('identity','')).lower())
+              for d in g.get('dependencies',[]): walk(d)
+          walk(graph)
+          print('Actual resolved SwiftPM package identities:',sorted(seen))
+          assert {'lottieplayer','sharedcore','telegramengine','telegramxpc','mediadecodexpc'} <= seen, seen
+          print('No call engine libraries are fabricated, linked by hand, or staged.')
+          PY
+      - name: Require actual engine-backed player and frame-storage target sources
+        working-directory: app
+        run: |
+          set -euo pipefail
+          swift package --package-path packages/LottiePlayer --manifest-cache none dump-package > ../evidence/package.json
+          swift package --package-path packages/LottiePlayer --manifest-cache none describe --type json > ../evidence/targets.json
+          python3 - <<'PYTHON'
+          import json, os, pathlib, re
+          r=pathlib.Path('packages/LottiePlayer')
+          j=json.loads(pathlib.Path('../evidence/package.json').read_text())
+          selected=['LottiePlayerTests','LottieFrameStorageTests']
+          targets={t['name']:t['type'] for t in j['targets']}
+          assert targets.get('LottiePlayer')=='regular' and targets.get('LottieFrameStorage')=='regular' and all(targets.get(t)=='test' for t in selected), targets
+          assert any(p['name']=='LottiePlayer' and 'LottiePlayer' in p['targets'] for p in j['products']),j['products']
+          d=json.loads(pathlib.Path('../evidence/targets.json').read_text())
+          targets={t['name']:t for t in d['targets']}
+          assert 'LottiePlayerStateTests.swift' in targets['LottiePlayerTests']['sources']
+          assert 'LottieLoomLayerTests.swift' in targets['LottiePlayerTests']['sources']
+          assert 'LottiePixelEncoderTests.swift' in targets['LottieFrameStorageTests']['sources']
+          expected={}
+          for target in selected:
+              part=targets[target]
+              names=[]
+              for name in part['sources']:
+                  p=r/part['path']/name
+                  names+=re.findall(r'\bfunc\s+(test\w+)\s*\(',p.read_text())
+              count=int(os.environ['CANDIDATE_PLAYER_TEST_COUNT' if target=='LottiePlayerTests' else 'CANDIDATE_FRAME_TEST_COUNT'])
+              assert len(names)==len(set(names))==count,(target,count,names)
+              expected[target]=sorted(names)
+          assert sum(map(len,expected.values()))==int(os.environ['CANDIDATE_TEST_COUNT']),expected
+          assert {'testFrameLayerFollowsTheCurrentAnimation','testFramesReachTheLayerAndTheAnimationLoops','testMirroredRowsMatchTheBaseReflection','testReplacingAnimationWithoutSaveContextDoesNotEmitStaleStoppedState','testRenderedPixelFramesKeepCacheAndReleaseSemantics','testDirectFrameImagesKeepTheFrameBytesAndRejectShortSources'} <= set(expected['LottiePlayerTests'])
+          assert {'testRandomFramesKeepTheirBytes','testFramesRoundTripAtSizesWithAndWithoutRowPadding'} <= set(expected['LottieFrameStorageTests'])
+          pathlib.Path('../evidence/expected-tests.json').write_text(json.dumps(expected,indent=2))
+          print('Official shared player + frame-storage targets:',{k:len(v) for k,v in expected.items()})
+          PYTHON
+          set +e
+          python3 -B tools/lint-deps --ci 2>&1 | tee ../evidence/candidate-lint-deps.log
+          dep=${PIPESTATUS[0]}
+          python3 -B tools/lint-swift-size --ci 2>&1 | tee ../evidence/candidate-lint-size.log
+          size=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$dep" > ../evidence/candidate-lint-deps.exit
+          printf '%s\n' "$size" > ../evidence/candidate-lint-size.exit
+          df -h | tee ../evidence/disk-before-native.log
+      - name: Actual Linux complete candidate package tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/lottie-player"
+          set +e
+          xvfb-run -a swift test --package-path packages/LottiePlayer --scratch-path "$scratch" --manifest-cache none --jobs 3 2>&1 | tee ../evidence/candidate.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > ../evidence/candidate.exit
+          status=0
+          xvfb-run -a swift test list --skip-build --package-path packages/LottiePlayer --scratch-path "$scratch" --manifest-cache none > ../evidence/candidate-list.log 2>&1 || status=$?
+          echo "$status" > ../evidence/candidate-list.exit
+          cat ../evidence/candidate-list.log
+          # Even a failed compile must not prevent the exact other source version from being attempted.
+      - name: Restore the exact original player source, retain identical expanded tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git restore --source="$BASE_SHA" --worktree -- packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift
+          python3 - <<'PYTHON'
+          import os, json, subprocess
+          old, new = (json.loads(os.environ[k]) for k in ('EXPECTED_OLD','EXPECTED_NEW'))
+          tests={'packages/LottiePlayer/Tests/LottiePlayerTests/LottiePlayerStateTests.swift','packages/LottiePlayer/Tests/LottiePlayerTests/LottieFrameBytesTests.swift'}
+          def git(*args): return subprocess.check_output(['git',*args],text=True).strip()
+          assert set(git('diff','--name-only','--ignore-submodules=all',os.environ['BASE_SHA']).splitlines())==tests
+          for path, digest in old.items(): assert git('hash-object',path)==(new[path] if path in tests else digest), path
+          PYTHON
+          set +e
+          python3 -B tools/lint-deps --ci 2>&1 | tee ../evidence/baseline-lint-deps.log
+          dep=${PIPESTATUS[0]}
+          python3 -B tools/lint-swift-size --ci 2>&1 | tee ../evidence/baseline-lint-size.log
+          size=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$dep" > ../evidence/baseline-lint-deps.exit
+          printf '%s\n' "$size" > ../evidence/baseline-lint-size.exit
+      - name: Actual Linux complete original package with the same expanded test
+        working-directory: app
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/lottie-player"
+          set +e
+          xvfb-run -a swift test --package-path packages/LottiePlayer --scratch-path "$scratch" --manifest-cache none --jobs 3 2>&1 | tee ../evidence/baseline.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > ../evidence/baseline.exit
+          status=0
+          xvfb-run -a swift test list --skip-build --package-path packages/LottiePlayer --scratch-path "$scratch" --manifest-cache none > ../evidence/baseline-list.log 2>&1 || status=$?
+          echo "$status" > ../evidence/baseline-list.exit
+          cat ../evidence/baseline-list.log
+          # Even a failed compile must not prevent the exact other source version from being attempted.
+      - name: Compare all actual tests and lint results, no false green
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import difflib, json, os, re
+          from pathlib import Path
+          p=Path('../evidence')
+          targets=json.loads((p/'expected-tests.json').read_text())
+          expected={name for names in targets.values() for name in names}
+          assert len(expected)==int(os.environ['CANDIDATE_TEST_COUNT'])
+          all_results={}
+          failures=[]
+          lines=[]
+          def check(condition,message):
+              if not condition: failures.append(message)
+          for phase in ('candidate','baseline'):
+              log=(p/f'{phase}.log').read_text()
+              discovery=(p/f'{phase}-list.log').read_text()
+              discovered=re.findall(r'/(test\w+)\s*$',discovery,re.MULTILINE)
+              discovery_code=int((p/f'{phase}-list.exit').read_text())
+              check(discovery_code==0 and len(discovered)==len(set(discovered)) and set(discovered)==expected,f'{phase} discovery incomplete or invalid: exit={discovery_code}, {len(discovered)}/{len(expected)} methods')
+              outcomes={}
+              for full,status in re.findall(r"Test Case '([^']+)' (passed|failed|skipped)\b",log):
+                  name=re.split(r'[./]',full)[-1]
+                  check(name not in outcomes, f'{phase} duplicate test {name}')
+                  outcomes[name]=status
+              check(set(outcomes)==expected,f'{phase} execution inventory mismatch: missing={sorted(expected-set(outcomes))}; extra={sorted(set(outcomes)-expected)}')
+              check(re.search(r'Executed '+str(len(expected))+r' tests, with \d+ failures', log) is not None,f'{phase} total XCTest count missing')
+              counts={status:sum(v==status for v in outcomes.values()) for status in ('passed','failed','skipped')}
+              actual_code=int((p/f'{phase}.exit').read_text())
+              check(actual_code==0,f'{phase} test command exit {actual_code}')
+              check(counts['passed']==len(expected), f'{phase} not all real tests passed: {counts}')
+              lines.append(f'{phase}: {counts}; total expected {len(expected)}; command exit {actual_code}; discovery exit {discovery_code}')
+              for target,names in targets.items():
+                  lines.append(f'{phase} {target}: '+str({status:sum(outcomes.get(n)==status for n in names) for status in counts}))
+              lines.append('non-pass executed: '+str([(n,v) for n,v in outcomes.items() if v!='passed']))
+              all_results[phase]=outcomes
+          check(all_results['candidate']==all_results['baseline'],'Actual stock/candidate test case identities or outcomes differ')
+          for lint in ('lint-deps','lint-size'):
+              exits={q:int((p/f'{q}-{lint}.exit').read_text()) for q in ('candidate','baseline')}
+              lines.append(f'{lint} actual exits: {exits}')
+              if any(exits.values()):
+                  failures.append(f'{lint} failed; see exact diagnostic diff')
+                  lines.append('\n'.join(difflib.unified_diff((p/f'baseline-{lint}.log').read_text().splitlines(),(p/f'candidate-{lint}.log').read_text().splitlines(),fromfile='baseline',tofile='candidate')))
+          summary='Actual engine-backed Linux LottiePlayer + LottieFrameStorage:\n'+'\n'.join(lines+['Blocker: '+e for e in failures])+'\n'
+          print(summary)
+          (p/'verdict.txt').write_text(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write(summary)
+          assert not failures,failures
+          PYTHON
+          git restore --source="$APP_SHA" --worktree -- packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift
+          test -z "$(git status --porcelain --untracked-files=no --ignore-submodules=all)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-lottieplayer-evidence
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
