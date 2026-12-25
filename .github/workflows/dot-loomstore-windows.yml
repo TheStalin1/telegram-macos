@@ -1,74 +1,369 @@
-name: LoomStore Windows launch check
+name: LoomStore PR4108 native paired Windows and Linux test-only verification
+# Actual hosted native package builds; no privilege simulation or security policy changes.
 on:
   push:
     branches: [dot-win-loomstore-check]
+    paths: [.github/workflows/dot-loomstore-windows.yml]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   check:
-    runs-on: windows-latest
-    timeout-minutes: 45
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-win-loomstore-check' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: ubuntu-24.04
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
-        working-directory: clean checkout
+    env:
+      PLATFORM_NAME: ${{ matrix.platform }}
+      APP_SHA: b06e72812f47616d00e9ac029065ab72851b8559
+      APP_TREE: 582b0c5cd5f5e30eee1c324fac769368eb426692
+      LOOM_SHA: 3215d85c8e4734ede3774e7c03cc29572621ed37
+      DICTATOR_SHA: f780baafd3a8a3a650ea7763d68de0058f640b03
+      TEST_FILE: packages/LoomStore/Tests/LoomUpdatesTests/LoomUpdatesTests.swift
+      MANIFEST_BLOB: 1d6bf9d9b658c7fb8e001651deae984d8a76145f
+      BUILD_TOOL_BLOB: 1f8ffb6343d29162fda891c0a0dcaab151227180
+      PUBLISHED_BASE: 4be5cc7d4f21e01dd63adcab94df4a71836398f0
+      PUBLISHED_SHA: e82282e68e8cbcd3428257f73ebd7fdef26f92ee
+      PUBLISHED_TREE: 1019b8a40115203ef886aae368973dde118f7ad9
+      ORIGINAL_OLD_BLOB: d6ee6b2014c418eb46e462af1a64445f7a399378
+      ORIGINAL_OLD_SHA256: 59959cec1396c4ce0e3a35907627205fa959f73754fa2edd7db35cb944a4e240
+      ORIGINAL_NEW_BLOB: 5d672e34f0792e8c62331695a3438e9e6a1166f0
+      ORIGINAL_NEW_SHA256: 08bb16e948a14dec2d209ac9a64a3257249afd1f3c9500987ed69dfea5eca24d
+      CURRENT_OLD_BLOB: 20794068cebe0b08ea3030bacc2799c90b64eb8d
+      CURRENT_OLD_SHA256: 40b6387ccefa1e470ee3b038859a69ceef2928bbcc160945bcd5e73ed1b2ac53
+      CURRENT_NEW_BLOB: 8b6cfcd2c6e232153ef51183d027a6b6fbe1cf04
+      CURRENT_NEW_SHA256: 895d82bf7d909f4a90eecdeea20ff47c851db292a0ba7451260a233c9483e1bc
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Record actual native hosted runner
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          { date -u; uname -a; git --version; python --version; } | tee evidence/machine.log
+      - name: Checkout exact published original test-only PR for proof
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: ${{ env.PUBLISHED_SHA }}
+          path: published
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 2
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /packages/LoomStore/
+      - name: Verify exact original physical-proven branch and export its two Git blobs
+        working-directory: published
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PUBLISHED_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$PUBLISHED_TREE"
+          test "$(git rev-parse HEAD^)" = "$PUBLISHED_BASE"
+          test "$(git diff --name-only "$PUBLISHED_BASE" "$PUBLISHED_SHA")" = "$TEST_FILE"
+          test "$(git rev-parse "$PUBLISHED_BASE:$TEST_FILE")" = "$ORIGINAL_OLD_BLOB"
+          test "$(git rev-parse "$PUBLISHED_SHA:$TEST_FILE")" = "$ORIGINAL_NEW_BLOB"
+          git diff --check "$PUBLISHED_BASE" "$PUBLISHED_SHA"
+          git diff --stat "$PUBLISHED_BASE" "$PUBLISHED_SHA" | tee ../evidence/published-diff.log
+          git show "$PUBLISHED_BASE:$TEST_FILE" > ../evidence/original-old.swift
+          git show "$PUBLISHED_SHA:$TEST_FILE" > ../evidence/original-new.swift
+          printf '%s  %s\n' "$ORIGINAL_OLD_SHA256" ../evidence/original-old.swift | sha256sum -c -
+          printf '%s  %s\n' "$ORIGINAL_NEW_SHA256" ../evidence/original-new.swift | sha256sum -c -
+      - name: Checkout complete frozen current official source, no overlays
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TelegramMessenger/telegram-macos
-          ref: d1563d5be1a46c4c17ac108be1209db3f17f91b8
+          ref: ${{ env.APP_SHA }}
           persist-credentials: false
+          submodules: false
+          fetch-depth: 1
           path: clean checkout
-      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+      - name: Native Windows Swift setup (same toolchain as previous actual test)
+        if: matrix.platform == 'windows'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
         with:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
-      - name: Source and capability
+      - name: Install native Linux prerequisites
+        if: matrix.platform == 'linux'
         run: |
-          git rev-parse HEAD
-          swift --version
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang pkg-config libcurl4-openssl-dev libicu-dev libxml2-dev libsqlite3-dev libedit-dev zlib1g-dev libncurses-dev
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - name: Native Linux Swift setup
+        if: matrix.platform == 'linux'
+        uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
+        with:
+          swift-version: '6.4.4'
+      - name: Actual Windows capability context (diagnostic only)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\whoami.exe" /priv | Tee-Object -FilePath evidence/windows-privileges.txt
+          Write-Host "No privileges are modified, no restricted token is created, and no policy is changed."
+      - name: Verify actual current source, exact merge inputs and genuine package pins
+        working-directory: clean checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse HEAD:tools/agent-harness)" = "$DICTATOR_SHA"
+          test "$(git rev-parse HEAD:$TEST_FILE)" = "$CURRENT_OLD_BLOB"
+          test "$(git rev-parse HEAD:packages/LoomStore/Package.swift)" = "$MANIFEST_BLOB"
+          test "$(git rev-parse HEAD:tools/test-linux-packages)" = "$BUILD_TOOL_BLOB"
           git config --global url."https://github.com/".insteadOf "git@github.com:"
-          git submodule update --init --depth 1 packages/Loom
-          git -C packages/Loom rev-parse HEAD
-      - name: Windows privileges (diagnostic)
-        shell: pwsh
-        continue-on-error: true
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          { git rev-parse HEAD; git ls-tree HEAD packages/Loom tools/agent-harness; swift --version; } | tee ../evidence/pins.log
+          grep -F 'Swift version 6.4.4' ../evidence/pins.log
+          git show HEAD:"$TEST_FILE" > ../evidence/current-stock.swift
+          printf '%s  %s\n' "$CURRENT_OLD_SHA256" ../evidence/current-stock.swift | sha256sum -c -
+          # Normalize only touched test file to exact Git-blob bytes, as in previous hosted Windows proof.
+          cp ../evidence/current-stock.swift "$TEST_FILE"
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --exit-code
+          # Independently reconstruct the reviewed clean three-way from the actual original and latest files.
+          git merge-file -p ../evidence/current-stock.swift ../evidence/original-old.swift ../evidence/original-new.swift > ../evidence/current-merged.swift
+          printf '%s  %s\n' "$CURRENT_NEW_SHA256" ../evidence/current-merged.swift | sha256sum -c -
+          test "$(git hash-object ../evidence/current-merged.swift)" = "$CURRENT_NEW_BLOB"
+          echo "Actual original and current Git blobs reproduce the exact clean three-way merge. No product file is changed."
+      - name: Inspect actual native resolved whole LoomStore manifest and test targets
+        working-directory: clean checkout
         run: |
-          & "$env:SystemRoot\System32\whoami.exe" /priv
-      - name: Prepare restricted-process verification script
+          set -euo pipefail
+          unset TELEGRAM_ENGINE LOOM_PORTABLE
+          swift package --package-path packages/LoomStore --manifest-cache none dump-package > ../evidence/manifest.json
+          swift package --package-path packages/LoomStore --manifest-cache none describe --type json > ../evidence/targets.json
+          swift package --package-path packages/LoomStore --manifest-cache none show-dependencies --format json > ../evidence/package-graph.json
+          python - <<'PY'
+          import os,json,pathlib,re
+          e=pathlib.Path('../evidence');m=json.loads((e/'manifest.json').read_text())
+          products={p['name'] for p in m['products']}
+          targets={t['name']:t['type'] for t in m['targets']}
+          assert {'LoomStore','LoomUpdates','LoomDeveloperBridge','LoomDeveloperClient'}<=products,products
+          for t in ('LoomStoreTests','LoomUpdatesTests','LoomDeveloperBridgeTests'): assert targets[t]=='test',targets
+          seen=set()
+          def walk(g):
+              seen.add(g.get('name',g.get('identity','')).lower())
+              for d in g.get('dependencies',[]):walk(d)
+          walk(json.loads((e/'package-graph.json').read_text()))
+          assert {'loomstore','loom','loomtelegram','platformservices','boundedinflate'}<=seen,seen
+          assert 'telegramengine' not in seen,seen
+          print('Actual official independent package dependency graph:',sorted(seen))
+          print('All LoomStore test targets:',targets)
+          PY
+          # Source inventory from actual official manifest and native platform selection;
+          # actual SwiftPM discovery and named execution must match it.
+          python - <<'PY'
+          import os,json,pathlib,re
+          e=pathlib.Path('../evidence');root=pathlib.Path('packages/LoomStore')
+          targets={x['name']:x for x in json.loads((e/'targets.json').read_text())['targets']}
+          selected=['LoomStoreTests','LoomUpdatesTests','LoomDeveloperBridgeTests']
+          pattern=re.compile(r'\bfunc\s+(test\w+)\s*\(')
+          out={}
+          for target in selected:
+              entry=targets[target]; names=[]
+              for f in entry['sources']:
+                  names+=pattern.findall((root/entry['path']/f).read_text(encoding='utf-8'))
+              if target=='LoomDeveloperBridgeTests':
+                  excluded='testOnlySystemLinksInTheRootFolderAreFollowed' if os.environ['PLATFORM_NAME']=='windows' else 'testReparsePointsInDirectoryPathsAreRejected'
+                  names.remove(excluded)
+              assert len(names)==len(set(names)),names
+              out[target]=sorted(names)
+          assert {k:len(v) for k,v in out.items()}=={'LoomStoreTests':35,'LoomUpdatesTests':16,'LoomDeveloperBridgeTests':14},out
+          assert 'testCleanupKeepsARevisionThatIsBeingInstalled' in out['LoomUpdatesTests']
+          assert 'testCatalogCoverageSymlinkDigestsAndSharedDirectoryIndexing' in out['LoomUpdatesTests']
+          (e/'expected-stock.json').write_text(json.dumps(out,indent=2))
+          print('Current actual stock source inventory:',{k:len(v) for k,v in out.items()})
+          PY
+      - name: Actual stock complete native package build, discovery and tests
+        working-directory: clean checkout
         run: |
-          printf '%s' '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' | base64 -d | gzip -d > restricted-symlink-check.ps1
-          echo '0287b7b5df7f3025a52732a6785c45852a51d986ceec9f0fa0dcb7b07ae29293  restricted-symlink-check.ps1' | sha256sum -c -
-          cat restricted-symlink-check.ps1
-      - name: Build and run stock tests with normal runner capability
-        run: swift test --package-path packages/LoomStore --scratch-path .build/windows-packages/LoomStore -j 2 -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --filter 'LoomUpdatesTests.testCatalogCoverageSymlinkDigestsAndSharedDirectoryIndexing'
-      - name: Stock actual privilege-denied test
-        shell: pwsh
-        working-directory: clean checkout/packages/LoomStore
+          set -euo pipefail
+          unset TELEGRAM_ENGINE LOOM_PORTABLE
+          scratch=".build/$PLATFORM_NAME-packages/LoomStore"
+          flags=()
+          if [ "$PLATFORM_NAME" = windows ]; then flags=(-Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --disable-index-store); fi
+          set +e
+          python -B tools/test-linux-packages LoomStore 2>&1 | tee ../evidence/stock-build.log
+          build=${PIPESTATUS[0]}
+          swift test --package-path packages/LoomStore --scratch-path "$scratch" --jobs 2 "${flags[@]}" 2>&1 | tee ../evidence/stock-all.log
+          full=${PIPESTATUS[0]}
+          swift test list --skip-build --package-path packages/LoomStore --scratch-path "$scratch" --manifest-cache none 2>&1 | tee ../evidence/stock-list.log
+          discovery=${PIPESTATUS[0]}
+          swift test --package-path packages/LoomStore --scratch-path "$scratch" --jobs 2 "${flags[@]}" --skip-build --filter 'LoomUpdatesTests|LoomArchiveMemoryTests' 2>&1 | tee ../evidence/stock-focused.log
+          focused=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$build" > ../evidence/stock-build.exit
+          printf '%s\n' "$full" > ../evidence/stock-all.exit
+          printf '%s\n' "$discovery" > ../evidence/stock-list.exit
+          printf '%s\n' "$focused" > ../evidence/stock-focused.exit
+          # The final paired verifier will preserve every actual failure, not stop the other phase.
+      - name: Apply exact current test-only merge, match independent three-way and approved bytes
+        working-directory: clean checkout
+        env:
+          EXACT_PATCH_B64: 'LS0tIGEvcGFja2FnZXMvTG9vbVN0b3JlL1Rlc3RzL0xvb21VcGRhdGVzVGVzdHMvTG9vbVVwZGF0ZXNUZXN0cy5zd2lmdAorKysgYi9wYWNrYWdlcy9Mb29tU3RvcmUvVGVzdHMvTG9vbVVwZGF0ZXNUZXN0cy9Mb29tVXBkYXRlc1Rlc3RzLnN3aWZ0CkBAIC0xLDQgKzEsNyBAQAogaW1wb3J0IEZvdW5kYXRpb24KKyNpZiBvcyhXaW5kb3dzKQoraW1wb3J0IFdpblNESworI2VuZGlmCiBpbXBvcnQgTG9vbUNvbXBpbGVyCiBpbXBvcnQgTG9vbUNvcmUKIEB0ZXN0YWJsZSBpbXBvcnQgTG9vbVVwZGF0ZXMKQEAgLTU5MCw3ICs1OTMsMzMgQEAKICAgICAgICAgWENUQXNzZXJ0RmFsc2UoRmlsZU1hbmFnZXIuZGVmYXVsdC5maWxlRXhpc3RzKGF0UGF0aDogbGF0ZVVSTC5wYXRoKSkKICAgICB9CiAKLSAgICBmdW5jIHRlc3RDYXRhbG9nQ292ZXJhZ2VTeW1saW5rRGlnZXN0c0FuZFNoYXJlZERpcmVjdG9yeUluZGV4aW5nKCkgdGhyb3dzIHsKKyAgICBwcml2YXRlIGZ1bmMgY3JlYXRlVGVzdFN5bWJvbGljTGluayhhdCBsaW5rOiBVUkwsIHRvIHRhcmdldDogVVJMLCBkaXJlY3Rvcnk6IEJvb2wpIHRocm93cyB7CisgICAgICAgICNpZiBvcyhXaW5kb3dzKQorICAgICAgICBmdW5jIHdpblBhdGgoXyB1cmw6IFVSTCkgLT4gU3RyaW5nIHsKKyAgICAgICAgICAgIHZhciBwYXRoID0gdXJsLnBhdGgKKyAgICAgICAgICAgIGlmIHBhdGguaGFzUHJlZml4KCIvIiksIHBhdGguY291bnQgPj0gMywgcGF0aFtwYXRoLmluZGV4KHBhdGguc3RhcnRJbmRleCwgb2Zmc2V0Qnk6IDIpXSA9PSAiOiIgeworICAgICAgICAgICAgICAgIHBhdGgucmVtb3ZlRmlyc3QoKQorICAgICAgICAgICAgfQorICAgICAgICAgICAgcmV0dXJuIHBhdGgucmVwbGFjaW5nT2NjdXJyZW5jZXMob2Y6ICIvIiwgd2l0aDogIlxcIikKKyAgICAgICAgfQorICAgICAgICBsZXQgZmxhZ3MgPSBEV09SRChTWU1CT0xJQ19MSU5LX0ZMQUdfQUxMT1dfVU5QUklWSUxFR0VEX0NSRUFURSkgfCAoZGlyZWN0b3J5ID8gRFdPUkQoU1lNQk9MSUNfTElOS19GTEFHX0RJUkVDVE9SWSkgOiAwKQorICAgICAgICBsZXQgZmFpbHVyZTogRFdPUkQ/ID0gd2luUGF0aChsaW5rKS53aXRoQ1N0cmluZyhlbmNvZGVkQXM6IFVURjE2LnNlbGYpIHsgbmFtZSBpbgorICAgICAgICAgICAgd2luUGF0aCh0YXJnZXQpLndpdGhDU3RyaW5nKGVuY29kZWRBczogVVRGMTYuc2VsZikgeyBkZXN0aW5hdGlvbiBpbgorICAgICAgICAgICAgICAgIENyZWF0ZVN5bWJvbGljTGlua1cobmFtZSwgZGVzdGluYXRpb24sIGZsYWdzKSA9PSAwID8gR2V0TGFzdEVycm9yKCkgOiBuaWwKKyAgICAgICAgICAgIH0KKyAgICAgICAgfQorICAgICAgICBpZiBsZXQgZmFpbHVyZSB7CisgICAgICAgICAgICBpZiBmYWlsdXJlID09IERXT1JEKEVSUk9SX1BSSVZJTEVHRV9OT1RfSEVMRCkgeworICAgICAgICAgICAgICAgIHRocm93IFhDVFNraXAoIkNyZWF0aW5nIHN5bWJvbGljIGxpbmtzIHJlcXVpcmVzIGEgcHJpdmlsZWdlIG9uIHRoaXMgV2luZG93cyBob3N0IikKKyAgICAgICAgICAgIH0KKyAgICAgICAgICAgIHRocm93IE5TRXJyb3IoZG9tYWluOiAiTlNXaW4zMkVycm9yRG9tYWluIiwgY29kZTogSW50KGZhaWx1cmUpLCB1c2VySW5mbzogbmlsKQorICAgICAgICB9CisgICAgICAgICNlbHNlCisgICAgICAgIHRyeSBGaWxlTWFuYWdlci5kZWZhdWx0LmNyZWF0ZVN5bWJvbGljTGluayhhdDogbGluaywgd2l0aERlc3RpbmF0aW9uVVJMOiB0YXJnZXQpCisgICAgICAgICNlbmRpZgorICAgIH0KKworICAgIGZ1bmMgdGVzdENhdGFsb2dDb3ZlcmFnZUFuZFJlZ3VsYXJGaWxlRGlnZXN0cygpIHRocm93cyB7CiAgICAgICAgIGxldCBzY3JlZW5zID0gKDAuLjwxMjgpLm1hcCB7IExvb21CYXNlbGluZVNvdXJjZXMuVXBkYXRlZFNjcmVlbihpZDogImNoYXQuXCgxMDAwICsgJDApIiwgc291cmNlOiBmaXh0dXJlLnJvb3QsIHNoYTI1NjogImRpZ2VzdFwoJDApIikgfQogICAgICAgICBsZXQgc2VydmVkID0gRGljdGlvbmFyeSh1bmlxdWVLZXlzV2l0aFZhbHVlczogc2NyZWVucy5tYXAgeyAoJDAuaWQsICQwLnNoYTI1NikgfSkKICAgICAgICAgdmFyIGNhdGFsb2cgPSBMb29tQmFzZWxpbmVTb3VyY2VzLkNhdGFsb2coY29tbWl0OiAiIiwgc2NyZWVuczogW10pCkBAIC02MDIsOCArNjMxLDE5IEBACiAgICAgICAgIHdyb25nWyJjaGF0LjExMjciXSA9IG5pbDsgd3JvbmdbImNoYXQuZXh0cmEiXSA9ICJkaWdlc3QxMjciOyBYQ1RBc3NlcnRGYWxzZShjYXRhbG9nLmNvdmVycyhzZXJ2ZWQ6IHdyb25nKSkKICAgICAgICAgd3JvbmdbImNoYXQuMTEyNyJdID0gImRpZ2VzdDEyNyI7IFhDVEFzc2VydEZhbHNlKGNhdGFsb2cuY292ZXJzKHNlcnZlZDogd3JvbmcpKQogCisgICAgICAgIGxldCBmaWxlID0gZml4dHVyZS5yb290LmFwcGVuZGluZ1BhdGhDb21wb25lbnQoInNjcmVlbi5sb29tIiksIGJvZHkgPSBEYXRhKCJleGFtcGxlIi51dGY4KQorICAgICAgICB0cnkgYm9keS53cml0ZSh0bzogZmlsZSkKKyAgICAgICAgbGV0IHBhdGggPSBmaWxlLnN0YW5kYXJkaXplZEZpbGVVUkwucGF0aCwgaGFzaCA9IExvb21VcGRhdGVGb3JtYXQuc2hhMjU2KGJvZHkpCisgICAgICAgIHZhciBwbGFpbiA9IExvb21CYXNlbGluZVNvdXJjZXMuQ2F0YWxvZyhjb21taXQ6ICIiLCBzY3JlZW5zOiBbXSwgZGlnZXN0czogW3BhdGg6IGhhc2hdKQorICAgICAgICBYQ1RBc3NlcnRFcXVhbChwbGFpbi52ZXJpZmllZERhdGEoZmlsZSksIGJvZHkpCisgICAgICAgIHBsYWluLnJldmlzaW9uID0gTG9vbUJhc2VsaW5lU291cmNlcy5SZXZpc2lvbihyZXZpc2lvbjogMSwgY29tbWl0OiAiIiwgc2NyZWVuczogW10sIGRpZ2VzdHM6IFtwYXRoOiAiY2hhbmdlZCJdKQorICAgICAgICBYQ1RBc3NlcnROaWwocGxhaW4udmVyaWZpZWREYXRhKGZpbGUpKQorICAgICAgICBYQ1RBc3NlcnROaWwocGxhaW4uZGlnZXN0KG9mOiBmaXh0dXJlLnJvb3QuYXBwZW5kaW5nUGF0aENvbXBvbmVudCgiYWJzZW50IikpKQorICAgIH0KKworICAgIGZ1bmMgdGVzdENhdGFsb2dTeW1saW5rRGlnZXN0cygpIHRocm93cyB7CiAgICAgICAgIGxldCBmaWxlID0gZml4dHVyZS5yb290LmFwcGVuZGluZ1BhdGhDb21wb25lbnQoInNjcmVlbi5sb29tIiksIGxpbmsgPSBmaXh0dXJlLnJvb3QuYXBwZW5kaW5nUGF0aENvbXBvbmVudCgiYWxpYXMubG9vbSIpLCBib2R5ID0gRGF0YSgiZXhhbXBsZSIudXRmOCkKLSAgICAgICAgdHJ5IGJvZHkud3JpdGUodG86IGZpbGUpOyB0cnkgRmlsZU1hbmFnZXIuZGVmYXVsdC5jcmVhdGVTeW1ib2xpY0xpbmsoYXQ6IGxpbmssIHdpdGhEZXN0aW5hdGlvblVSTDogZmlsZSkKKyAgICAgICAgdHJ5IGJvZHkud3JpdGUodG86IGZpbGUpOyB0cnkgY3JlYXRlVGVzdFN5bWJvbGljTGluayhhdDogbGluaywgdG86IGZpbGUsIGRpcmVjdG9yeTogZmFsc2UpCiAgICAgICAgIGxldCBkaXJlY3QgPSBsaW5rLnN0YW5kYXJkaXplZEZpbGVVUkwucGF0aCwgcmVzID0gZmlsZS5yZXNvbHZpbmdTeW1saW5rc0luUGF0aCgpLnN0YW5kYXJkaXplZEZpbGVVUkwucGF0aCwgaGFzaCA9IExvb21VcGRhdGVGb3JtYXQuc2hhMjU2KGJvZHkpCiAgICAgICAgIHZhciBzeW0gPSBMb29tQmFzZWxpbmVTb3VyY2VzLkNhdGFsb2coY29tbWl0OiAiIiwgc2NyZWVuczogW10sIGRpZ2VzdHM6IFtyZXM6IGhhc2hdKQogICAgICAgICBYQ1RBc3NlcnRFcXVhbChzeW0udmVyaWZpZWREYXRhKGxpbmspLCBib2R5KQpAQCAtNjExLDE2ICs2NTEsMjggQEAKICAgICAgICAgc3ltLmRpZ2VzdHNbZGlyZWN0XSA9IGhhc2g7IFhDVEFzc2VydEVxdWFsKHN5bS52ZXJpZmllZERhdGEobGluayksIGJvZHkpCiAgICAgICAgIHN5bS5yZXZpc2lvbj8uZGlnZXN0c1tkaXJlY3RdID0gImNoYW5nZWQiOyBYQ1RBc3NlcnROaWwoc3ltLnZlcmlmaWVkRGF0YShsaW5rKSkKICAgICAgICAgWENUQXNzZXJ0TmlsKHN5bS5kaWdlc3Qob2Y6IGZpeHR1cmUucm9vdC5hcHBlbmRpbmdQYXRoQ29tcG9uZW50KCJhYnNlbnQiKSkpCisgICAgfQogCisgICAgZnVuYyB0ZXN0U2hhcmVkRGlyZWN0b3J5SW5kZXhpbmcoKSB0aHJvd3MgeworICAgICAgICBsZXQgZGlyID0gZml4dHVyZS5yb290LmFwcGVuZGluZ1BhdGhDb21wb25lbnQoIlNvdXJjZSBmaWxlcyArIGNhY2hlIiwgaXNEaXJlY3Rvcnk6IHRydWUpCisgICAgICAgIHRyeSBGaWxlTWFuYWdlci5kZWZhdWx0LmNyZWF0ZURpcmVjdG9yeShhdDogZGlyLmFwcGVuZGluZ1BhdGhDb21wb25lbnQoImJldGEvMjgzNjAwIiwgaXNEaXJlY3Rvcnk6IHRydWUpLCB3aXRoSW50ZXJtZWRpYXRlRGlyZWN0b3JpZXM6IHRydWUpCisgICAgICAgIHRyeSBjaGVja1NoYXJlZERpcmVjdG9yeUluZGV4aW5nKGRpcikKKyAgICB9CisKKyAgICBmdW5jIHRlc3RTaGFyZWRTeW1saW5rRGlyZWN0b3J5SW5kZXhpbmcoKSB0aHJvd3MgewogICAgICAgICBsZXQgZGlyID0gZml4dHVyZS5yb290LmFwcGVuZGluZ1BhdGhDb21wb25lbnQoIlNvdXJjZSBmaWxlcyArIGNhY2hlIiwgaXNEaXJlY3Rvcnk6IHRydWUpLCBhbGlhcyA9IGZpeHR1cmUucm9vdC5hcHBlbmRpbmdQYXRoQ29tcG9uZW50KCJBbGlhcyIsIGlzRGlyZWN0b3J5OiB0cnVlKQogICAgICAgICB0cnkgRmlsZU1hbmFnZXIuZGVmYXVsdC5jcmVhdGVEaXJlY3RvcnkoYXQ6IGRpci5hcHBlbmRpbmdQYXRoQ29tcG9uZW50KCJiZXRhLzI4MzYwMCIsIGlzRGlyZWN0b3J5OiB0cnVlKSwgd2l0aEludGVybWVkaWF0ZURpcmVjdG9yaWVzOiB0cnVlKQotICAgICAgICB0cnkgRmlsZU1hbmFnZXIuZGVmYXVsdC5jcmVhdGVTeW1ib2xpY0xpbmsoYXQ6IGFsaWFzLCB3aXRoRGVzdGluYXRpb25VUkw6IGRpcikKKyAgICAgICAgdHJ5IGNyZWF0ZVRlc3RTeW1ib2xpY0xpbmsoYXQ6IGFsaWFzLCB0bzogZGlyLCBkaXJlY3Rvcnk6IHRydWUpCisgICAgICAgIHRyeSBjaGVja1NoYXJlZERpcmVjdG9yeUluZGV4aW5nKGFsaWFzKQorICAgIH0KKworICAgIHByaXZhdGUgZnVuYyBjaGVja1NoYXJlZERpcmVjdG9yeUluZGV4aW5nKF8gZGlyZWN0b3J5OiBVUkwpIHRocm93cyB7CiAgICAgICAgIGxldCBhcmNoaXZlID0gdHJ5IGZpeHR1cmUuc291cmNlc0FyY2hpdmUoKQogICAgICAgICBsZXQgYmFzZWxpbmUgPSBMb29tVXBkYXRlSW5kZXguQmFzZWxpbmUobWVzc2FnZTogODgsIHNpemU6IGFyY2hpdmUuY291bnQsIHNoYTI1NjogTG9vbVVwZGF0ZUZvcm1hdC5zaGEyNTYoYXJjaGl2ZSksIHNpZ25hdHVyZTogZml4dHVyZS5rZXkuc2lnbmF0dXJlKGZvcjogYXJjaGl2ZSkpCi0gICAgICAgIGxldCBzb3VyY2VzID0gTG9vbUJhc2VsaW5lU291cmNlcyhjb25maWd1cmF0aW9uOiBmaXh0dXJlLmNvbmZpZ3VyYXRpb24oKSwgZGlyZWN0b3J5OiBhbGlhcywgY2hhbm5lbDogRmFrZUNoYW5uZWwoKSwgdmVyaWZ5OiBmaXh0dXJlLnZlcmlmeSkKKyAgICAgICAgbGV0IHNvdXJjZXMgPSBMb29tQmFzZWxpbmVTb3VyY2VzKGNvbmZpZ3VyYXRpb246IGZpeHR1cmUuY29uZmlndXJhdGlvbigpLCBkaXJlY3Rvcnk6IGRpcmVjdG9yeSwgY2hhbm5lbDogRmFrZUNoYW5uZWwoKSwgdmVyaWZ5OiBmaXh0dXJlLnZlcmlmeSkKICAgICAgICAgbGV0IGluc3RhbGxlZCA9IHRyeSBzb3VyY2VzLmluc3RhbGwoYXJjaGl2ZTogYXJjaGl2ZSwgYmFzZWxpbmU6IGJhc2VsaW5lKSwgcmVsb2FkZWQgPSB0cnkgc291cmNlcy5sb2FkQ2FjaGVkKCkKICAgICAgICAgWENUQXNzZXJ0RXF1YWwoaW5zdGFsbGVkLCByZWxvYWRlZCkKLSAgICAgICAgbGV0IGZvbGRlciA9IGFsaWFzLmFwcGVuZGluZ1BhdGhDb21wb25lbnQoImJldGEvMjgzNjAwL3NvdXJjZXMvcGFja2FnZXMvQ2hhdFVJL1NvdXJjZXMvQ2hhdFVJL0xvb20iLCBpc0RpcmVjdG9yeTogdHJ1ZSkKKyAgICAgICAgbGV0IGZvbGRlciA9IGRpcmVjdG9yeS5hcHBlbmRpbmdQYXRoQ29tcG9uZW50KCJiZXRhLzI4MzYwMC9zb3VyY2VzL3BhY2thZ2VzL0NoYXRVSS9Tb3VyY2VzL0NoYXRVSS9Mb29tIiwgaXNEaXJlY3Rvcnk6IHRydWUpCiAgICAgICAgIHZhciBleHBlY3RlZDogW1N0cmluZzogU3RyaW5nXSA9IFs6XQogICAgICAgICBmb3IgbmFtZSBpbiBbImNoYXQuaW5mby5sb29tIiwgImNoYXQuaW5mby5tb2NrLmpzb24iLCAiY2hhdC5yb3cubG9vbSIsICJjb21wb25lbnRzLmxvb20iXSB7CiAgICAgICAgICAgICBsZXQgdXJsID0gZm9sZGVyLmFwcGVuZGluZ1BhdGhDb21wb25lbnQobmFtZSksIHIgPSB1cmwucmVzb2x2aW5nU3ltbGlua3NJblBhdGgoKSwgZGF0YSA9IHRyeSBEYXRhKGNvbnRlbnRzT2Y6IHVybCksIGRpZ2VzdCA9IExvb21VcGRhdGVGb3JtYXQuc2hhMjU2KGRhdGEpCg=='
+          EXACT_PATCH_SHA256: 'bd04a257b712c76e202cf8b27b49dcefb6297ea9f0b4f974bcab8856f338dc44'
         run: |
-          $scratch = (Resolve-Path '../../.build/windows-packages/LoomStore').Path
-          & pwsh -NoProfile -File '../../restricted-symlink-check.ps1' -Mode Stock -ScratchPath $scratch
-          exit $LASTEXITCODE
-      - name: Apply exact test-only candidate
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD:$TEST_FILE)" = "$CURRENT_OLD_BLOB"
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --exit-code
+          printf '%s' "$EXACT_PATCH_B64" | base64 -d > ../evidence/current.patch
+          printf '%s  %s\n' "$EXACT_PATCH_SHA256" ../evidence/current.patch | sha256sum -c -
+          git -c core.autocrlf=false apply --check --index ../evidence/current.patch
+          git -c core.autocrlf=false apply --index ../evidence/current.patch
+          git diff --cached --check
+          test "$(git diff --cached --name-only)" = "$TEST_FILE"
+          test "$(git rev-parse ":$TEST_FILE")" = "$CURRENT_NEW_BLOB"
+          printf '%s  %s\n' "$CURRENT_NEW_SHA256" "$TEST_FILE" | sha256sum -c -
+          cmp "$TEST_FILE" ../evidence/current-merged.swift
+          git diff --cached --stat | tee ../evidence/current-patch-stat.log
+          git diff --exit-code --ignore-submodules=all
+          python - <<'PY'
+          import json,pathlib,re
+          e=pathlib.Path('../evidence');stock=json.loads((e/'expected-stock.json').read_text())
+          names=re.findall(r'\bfunc\s+(test\w+)\s*\(',pathlib.Path('packages/LoomStore/Tests/LoomUpdatesTests/LoomUpdatesTests.swift').read_text(encoding='utf-8'))
+          archive=re.findall(r'\bfunc\s+(test\w+)\s*\(',pathlib.Path('packages/LoomStore/Tests/LoomUpdatesTests/LoomArchiveMemoryTests.swift').read_text(encoding='utf-8'))
+          after=set(names+archive);before=set(stock['LoomUpdatesTests'])
+          new={'testCatalogCoverageAndRegularFileDigests','testCatalogSymlinkDigests','testSharedDirectoryIndexing','testSharedSymlinkDirectoryIndexing'}
+          old={'testCatalogCoverageSymlinkDigestsAndSharedDirectoryIndexing'}
+          assert after==before-old|new,(before-after,after-before)
+          assert len(names+archive)==len(after)==19
+          stock['LoomUpdatesTests']=sorted(after)
+          (e/'expected-candidate.json').write_text(json.dumps(stock,indent=2))
+          print('Current actual candidate source inventory:',{k:len(v) for k,v in stock.items()})
+          PY
+      - name: Actual candidate complete native package build, discovery and tests
+        working-directory: clean checkout
         run: |
-          printf '%s' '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' | base64 -d | gzip -d > loomstore-candidate.patch
-          echo 'ba5ff24f45b8d1dd2c7abd8aababd2e940326c2378f8ced5a0f8ee37a59dbb92  loomstore-candidate.patch' | sha256sum -c -
-          git show HEAD:packages/LoomStore/Tests/LoomUpdatesTests/LoomUpdatesTests.swift > packages/LoomStore/Tests/LoomUpdatesTests/LoomUpdatesTests.swift
-          echo '59959cec1396c4ce0e3a35907627205fa959f73754fa2edd7db35cb944a4e240  packages/LoomStore/Tests/LoomUpdatesTests/LoomUpdatesTests.swift' | sha256sum -c -
-          git -c core.autocrlf=false apply --check loomstore-candidate.patch
-          git -c core.autocrlf=false apply loomstore-candidate.patch
-          rm loomstore-candidate.patch
-          test "$(git diff --name-only)" = packages/LoomStore/Tests/LoomUpdatesTests/LoomUpdatesTests.swift
-          git diff --check
-          git diff --stat
-          git diff -- packages/LoomStore/Tests/LoomUpdatesTests/LoomUpdatesTests.swift
-          echo '08bb16e948a14dec2d209ac9a64a3257249afd1f3c9500987ed69dfea5eca24d  packages/LoomStore/Tests/LoomUpdatesTests/LoomUpdatesTests.swift' | sha256sum -c -
-      - name: Build and run candidate with normal runner capability
-        run: swift test --package-path packages/LoomStore --scratch-path .build/windows-packages/LoomStore -j 2 -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --filter 'LoomUpdatesTests|LoomArchiveMemoryTests'
-      - name: Candidate actual privilege-denied tests
-        shell: pwsh
-        working-directory: clean checkout/packages/LoomStore
+          set -euo pipefail
+          unset TELEGRAM_ENGINE LOOM_PORTABLE
+          scratch=".build/$PLATFORM_NAME-packages/LoomStore"
+          flags=()
+          if [ "$PLATFORM_NAME" = windows ]; then flags=(-Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --disable-index-store); fi
+          set +e
+          python -B tools/test-linux-packages LoomStore 2>&1 | tee ../evidence/candidate-build.log
+          build=${PIPESTATUS[0]}
+          swift test --package-path packages/LoomStore --scratch-path "$scratch" --jobs 2 "${flags[@]}" 2>&1 | tee ../evidence/candidate-all.log
+          full=${PIPESTATUS[0]}
+          swift test list --skip-build --package-path packages/LoomStore --scratch-path "$scratch" --manifest-cache none 2>&1 | tee ../evidence/candidate-list.log
+          discovery=${PIPESTATUS[0]}
+          swift test --package-path packages/LoomStore --scratch-path "$scratch" --jobs 2 "${flags[@]}" --skip-build --filter 'LoomUpdatesTests|LoomArchiveMemoryTests' 2>&1 | tee ../evidence/candidate-focused.log
+          focused=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$build" > ../evidence/candidate-build.exit
+          printf '%s\n' "$full" > ../evidence/candidate-all.exit
+          printf '%s\n' "$discovery" > ../evidence/candidate-list.exit
+          printf '%s\n' "$focused" > ../evidence/candidate-focused.exit
+          # The final paired verifier will preserve every actual failure, not stop the other phase.
+      - name: Verify exact current merged test source unchanged after actual commands
+        working-directory: clean checkout
         run: |
-          $scratch = (Resolve-Path '../../.build/windows-packages/LoomStore').Path
-          & pwsh -NoProfile -File '../../restricted-symlink-check.ps1' -Mode Candidate -ScratchPath $scratch
-          exit $LASTEXITCODE
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          test "$(git diff --cached --name-only)" = "$TEST_FILE"
+          test "$(git rev-parse ":$TEST_FILE")" = "$CURRENT_NEW_BLOB"
+          printf '%s  %s\n' "$CURRENT_NEW_SHA256" "$TEST_FILE" | sha256sum -c -
+          test "$(git rev-parse :packages/LoomStore/Package.swift)" = "$MANIFEST_BLOB"
+          git diff --cached --check
+          git diff --exit-code --ignore-submodules=all
+      - name: Compare actual full and focused outcomes, preserving genuine privilege-only differences
+        working-directory: clean checkout
+        run: |
+          set -euo pipefail
+          set +e
+          python - <<'PY' | tee ../evidence/verdict.txt
+          import os,json,re,pathlib,sys
+          e=pathlib.Path('../evidence')
+          platform=os.environ['PLATFORM_NAME']
+          expected={q:json.loads((e/f'expected-{q}.json').read_text()) for q in ('stock','candidate')}
+          assert sum(map(len,expected['stock'].values()))==65 and sum(map(len,expected['candidate'].values()))==68
+          failures=[];results={};logs={}
+          def check(ok,message):
+              if not ok:failures.append(message)
+          def ending(name):return re.split(r'[./]',name)[-1]
+          def read(phase,scope):
+              raw=(e/f'{phase}-{scope}.log').read_text(encoding='utf-8',errors='replace')
+              logs[phase,scope]=raw
+              lookup=expected[phase]
+              names=set(lookup['LoomUpdatesTests']) if scope=='focused' else {n for a in lookup.values() for n in a}
+              outcome={}
+              for full,status in re.findall(r"Test Case '([^']+)' (passed|failed|skipped)\b",raw):
+                  name=ending(full)
+                  check(name not in outcome,f'{phase} {scope} duplicate {name}')
+                  outcome[name]=status
+              # Named real discovery/execution and exit are authoritative. Top-level summary
+              # lines are optional corroboration, not a cosmetic single-aggregate gate.
+              totals=re.findall(r"^\s*Test Suite 'All tests' (passed|failed|skipped) at [^\n]*\n[ \t]*Executed (\d+) tests?, with (\d+) failures?",raw,re.MULTILINE)
+              if totals:check(sum(int(n) for _,n,_ in totals)==len(outcome),f'{phase} {scope} aggregate and named counts disagree {totals}')
+              check(set(outcome)==names,f'{phase} {scope} named inventory incomplete: missing={sorted(names-set(outcome))}, extra={sorted(set(outcome)-names)}')
+              rc=int((e/f'{phase}-{scope}.exit').read_text().strip())
+              counts={s:sum(x==s for x in outcome.values()) for s in ('passed','failed','skipped')}
+              print(phase,scope,'actual',counts,'expected',len(names),'exit',rc,'top-level summaries',totals)
+              print('nonpass:',[(n,v) for n,v in outcome.items() if v!='passed'])
+              results[phase,scope]=(outcome,rc)
+          for phase in ('stock','candidate'):
+              build=int((e/f'{phase}-build.exit').read_text().strip())
+              discovery=int((e/f'{phase}-list.exit').read_text().strip())
+              discovered=re.findall(r'/(test\w+)\s*$',(e/f'{phase}-list.log').read_text(encoding='utf-8',errors='replace'),re.MULTILINE)
+              names={n for a in expected[phase].values() for n in a}
+              check(build==0,f'{phase}: official whole-package build exit {build}')
+              check(discovery==0 and set(discovered)==names and len(discovered)==len(set(discovered)),f'{phase}: actual discovery exit {discovery}, discovered {len(discovered)}/{len(names)}')
+              print(phase,'official whole package build',build,'actual native discovery',discovery,len(discovered))
+              for scope in ('all','focused'): read(phase,scope)
+          old='testCatalogCoverageSymlinkDigestsAndSharedDirectoryIndexing'
+          regular={'testCatalogCoverageAndRegularFileDigests','testSharedDirectoryIndexing'}
+          links={'testCatalogSymlinkDigests','testSharedSymlinkDirectoryIndexing'}
+          def native_deny(log):
+              return bool(re.search(r'(?:Win32|NSCocoaErrorDomain|NSWin32ErrorDomain|error(?:\s+code)?)[^\n]{0,180}\b1314\b',log,re.I))
+          def exact_skip(log):
+              return 'Creating symbolic links requires a privilege on this Windows host' in log
+          for scope in ('all','focused'):
+              stock,s_rc=results['stock',scope];candidate,c_rc=results['candidate',scope]
+              common=set(stock)-{old}
+              check(common==set(candidate)-regular-links,f'{scope} common test names differ')
+              check(all(stock.get(n)==candidate.get(n)=='passed' for n in common),f'{scope} an ordinary unchanged test did not pass')
+              check(all(candidate.get(n)=='passed' for n in regular),f'{scope} split regular-file tests did not pass')
+              stock_pass=(stock.get(old)=='passed' and s_rc==0)
+              candidate_pass=all(candidate.get(n)=='passed' for n in links) and c_rc==0
+              hosted_natural_denial=(platform=='windows' and stock.get(old)=='failed' and s_rc!=0 and native_deny(logs['stock',scope]) and all(candidate.get(n)=='skipped' for n in links) and exact_skip(logs['candidate',scope]) and c_rc==0)
+              check((stock_pass and candidate_pass) or hosted_natural_denial,f'{scope} incomplete native link coverage or unexplained original/candidate result')
+              if stock_pass and candidate_pass:
+                  print(scope,'real symlink-capable hosted runner: stock and split candidate passed.')
+              elif hosted_natural_denial:
+                  print(scope,'naturally observed native HOSTED 1314: old combined test failed, both regular candidate tests passed, exactly both privilege-specific symlink tests skipped. Not physical Windows evidence.')
+              else:
+                  print(scope,'no verified successful link-capability outcome; see blockers.')
+          print('This is a hosted native test run, not the independent physical Windows 11 restricted-profile result. No privilege, token, registry, symlink policy or fixture was altered.')
+          for error in failures: print('BLOCKER:',error)
+          if not failures: print('VERIFIED: actual complete native package builds, discovery, all ordinary tests and expected split-link outcomes.')
+          sys.exit(1 if failures else 0)
+          PY
+          rc=${PIPESTATUS[0]}
+          set -e
+          cat ../evidence/verdict.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Upload actual native proof and diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: loomstore-pr4108-current-native-${{ matrix.platform }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
