@@ -2,6 +2,21 @@
 
 import PackageDescription
 
+#if os(Windows)
+let shareExcludes = [
+    "ResourcesQueue.swift",
+    "Appearance.swift", "AppearanceGlobal.swift", "ChatMessageBubbleImages.swift", "CoreTypeExtensions.swift",
+    "GradientDrawing.swift", "LoomArtwork.swift", "MimeTypes.swift", "PeerInfoUtils.swift",
+    "PhotoCache.swift", "PortableAvatarImages.swift", "PortableThemeArtwork.swift", "PremiumBadgeImages.swift",
+    "SyncCoreExtension.swift", "SystemThemeColors.swift", "TelegramPresentationTheme.swift", "TelegramThemeHooks.swift",
+    "ThemeVectorPixels.swift", "ThumbUtils.swift",
+]
+let sharePlugins: [Target.PluginUsage]? = [.plugin(name: "ThemeShareSourcesPlugin")]
+#else
+let shareExcludes = ["ResourcesQueue.swift"]
+let sharePlugins: [Target.PluginUsage]? = nil
+#endif
+
 #if os(macOS)
 let portableOnly = Context.environment["LOOM_PORTABLE"] == "1"
 #else
@@ -50,11 +65,19 @@ let package = Package(
             name: "TelegramThemeShare",
             dependencies: dependencies,
             path: "Sources/TelegramThemeShare",
-            exclude: ["ResourcesQueue.swift"],
-            swiftSettings: [.define("SHARE")]),
+            exclude: shareExcludes,
+            swiftSettings: [.define("SHARE")],
+            plugins: sharePlugins),
         .testTarget(name: "TelegramThemeTests", dependencies: ["TelegramTheme"] + [sharedCore, loomCore, loomUI] + nativeTests + (portableOnly ? ["ThemeInk"] : []),
                     exclude: portableOnly ? nativeThemeTests : []),
         .testTarget(name: "TelegramThemeShareTests", dependencies: ["TelegramThemeShare", sharedCore, loomCore, loomUI, loomNavigation] + nativeTests,
                     exclude: portableOnly ? nativeShareTests : []),
     ]
 )
+
+#if os(Windows)
+package.targets += [
+    .executableTarget(name: "GenerateThemeShareSource"),
+    .plugin(name: "ThemeShareSourcesPlugin", capability: .buildTool(), dependencies: ["GenerateThemeShareSource"]),
+]
+#endif
