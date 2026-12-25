@@ -33,11 +33,11 @@ final class TruevisionTargaProcessTests: XCTestCase {
     }
 
     private func targa(_ pixels: [UInt8], width: Int = 3, height: Int = 2,
-                       bits: UInt8 = 24, descriptor: UInt8 = 0x20, rle: Bool = false,
+                       bits: UInt8 = 24, descriptor: UInt8 = 0x20, rle: Bool = false, grayscale: Bool = false,
                        id: [UInt8] = [], footer: Bool = true) -> Data {
         var header = [UInt8](repeating: 0, count: 18)
         header[0] = UInt8(id.count)
-        header[2] = rle ? 10 : 2
+        header[2] = (grayscale ? 3 : 2) + (rle ? 8 : 0)
         header[12] = UInt8(truncatingIfNeeded: width)
         header[13] = UInt8(truncatingIfNeeded: width >> 8)
         header[14] = UInt8(truncatingIfNeeded: height)
@@ -92,6 +92,85 @@ final class TruevisionTargaProcessTests: XCTestCase {
         let converted = try XCTUnwrap(decode(client, alpha, color).result?.raster)
         XCTAssertEqual(converted.pixels?.colorSpace, PlatformColorSpace.displayP3)
         XCTAssertEqual(converted.pixels?.premultipliedRGBA, translucent.pixels?.converted(to: .displayP3)?.premultipliedRGBA)
+        XCTAssertEqual(backend.launches, 1)
+    }
+
+    private func rleRows(_ rows: [[[UInt8]]]) -> [UInt8] {
+        var bytes: [UInt8] = []
+        for row in rows {
+            var start = 0
+            while start < row.count {
+                var run = 1
+                while start + run < row.count && row[start] == row[start + run] { run += 1 }
+                if run > 1 {
+                    bytes += [UInt8(0x80 | (run - 1))] + row[start]
+                    start += run
+                } else {
+                    var count = 1
+                    while start + count < row.count {
+                        let next = start + count
+                        if next + 1 < row.count && row[next] == row[next + 1] { break }
+                        count += 1
+                    }
+                    bytes += [UInt8(count - 1)] + row[start ..< start + count].flatMap { $0 }
+                    start += count
+                }
+            }
+        }
+        return bytes
+    }
+
+    func testTGAGrayscaleAndPackedRGB555ThroughConfinedHelper() throws {
+        let client = makeClient()
+        let gray: [[UInt8]] = [[0, 0, 85, 255], [170, 255, 255, 85], [255, 170, 0, 0]]
+        let alpha: [[UInt8]] = [[255, 255, 128, 64], [255, 0, 0, 255], [64, 255, 255, 255]]
+        for withAlpha in [false, true] {
+            let rows = gray.enumerated().map { y, row in
+                row.enumerated().map { x, value in withAlpha ? [value, alpha[y][x]] : [value] }
+            }
+            let expected = Data(rows.flatMap { $0 }.flatMap { value -> [UInt8] in
+                let a = withAlpha ? value[1] : 255
+                let luma = UInt8((Int(value[0]) * Int(a) + 127) / 255)
+                return [luma, luma, luma, a]
+            })
+            for rle in [false, true] {
+                let pixels = rle ? rleRows(rows) : rows.flatMap { $0 }.flatMap { $0 }
+                let data = targa(pixels, width: 4, height: 3, bits: withAlpha ? 16 : 8,
+                                 descriptor: withAlpha ? 0x28 : 0x20, rle: rle, grayscale: true)
+                let result = try XCTUnwrap(decode(client, data).result)
+                XCTAssertEqual(result.typeIdentifier, "com.truevision.tga-image")
+                XCTAssertEqual(result.originalSize, CGSize(width: 4, height: 3))
+                XCTAssertEqual(result.raster?.pixels?.premultipliedRGBA, expected)
+                let small = try XCTUnwrap(decode(client, data, ImageDecodeOptions(maxPixelSize: 2)).result)
+                XCTAssertEqual([small.raster?.width, small.raster?.height], [2, 1])
+            }
+        }
+
+        let colors: [[UInt16]] = [[0x7c00, 0x7c00, 0x7c1f, 0x03ff], [0x7fff, 0x7fe0, 0x7fe0, 0x03e0], [0x03ff, 0, 0x001f, 0x001f]]
+        let opaque = Data(colors.flatMap { $0 }.flatMap { value -> [UInt8] in
+            let red = UInt8((Int(value) >> 10 & 31) * 255 / 31)
+            let green = UInt8((Int(value) >> 5 & 31) * 255 / 31)
+            let blue = UInt8((Int(value) & 31) * 255 / 31)
+            return [red, green, blue, 255]
+        })
+        for rle in [false, true] {
+            let rows = colors.enumerated().map { y, row in
+                row.enumerated().map { x, value -> [UInt8] in
+                    let stored = value | (alpha[y][x] >= 128 ? 0x8000 : 0)
+                    return [UInt8(truncatingIfNeeded: stored), UInt8(stored >> 8)]
+                }
+            }
+            let bytes = rle ? rleRows(rows) : rows.flatMap { $0 }.flatMap { $0 }
+            let plain = targa(bytes, width: 4, height: 3, bits: 16, rle: rle)
+            let result = try XCTUnwrap(decode(client, plain).result)
+            XCTAssertEqual(result.raster?.pixels?.premultipliedRGBA, opaque)
+            var oneBit = [UInt8](opaque)
+            for (index, a) in alpha.flatMap({ $0 }).enumerated() where a < 128 {
+                oneBit.replaceSubrange(index * 4 ..< index * 4 + 4, with: [0, 0, 0, 0])
+            }
+            let translucent = targa(bytes, width: 4, height: 3, bits: 16, descriptor: 0x21, rle: rle)
+            XCTAssertEqual(try XCTUnwrap(decode(client, translucent).result?.raster).pixels?.premultipliedRGBA, Data(oneBit))
+        }
         XCTAssertEqual(backend.launches, 1)
     }
 
