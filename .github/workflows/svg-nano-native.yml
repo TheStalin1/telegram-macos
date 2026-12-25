@@ -21,9 +21,10 @@ jobs:
       run:
         shell: bash
     env:
-      CANDIDATE_SHA: f6e9d6d7dc84d3ff7b62274b4e66c5215c97f08f
-      BASE_SHA: fc0b6622822a2149e672b9e275d828c24d3413e5
-      LOOM_SHA: e534c64ecfa659e25e2a11088e6aedad03c4dfac
+      CANDIDATE_SHA: cf31ab8752fc5e5432a90284a090da1cf0d3aab3
+      BASE_SHA: faee2b41279deba8cca5d6fc9ccf25f0c28f264b
+      LOOM_SHA: 7a1e98689ffacb55cad1cca0eea14e1a0fb39609
+      CANDIDATE_TREE: 4db497c1d55b82e1f9fdf863bc49a152708f1b29
       SWIFT_ARCHIVE_SHA256: d43c5cd756284117b617ffc7a2bfa262073c2777eb13c26ef5f2fc68b6e28ef6
       RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_BUILD_JOBS: '2'
@@ -55,9 +56,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TheStalin1/telegram-macos
-          ref: f6e9d6d7dc84d3ff7b62274b4e66c5215c97f08f
+          ref: cf31ab8752fc5e5432a90284a090da1cf0d3aab3
           persist-credentials: false
-          fetch-depth: 12
+          fetch-depth: 16
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.gitmodules
@@ -75,12 +76,14 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
           git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
           test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
           test "$(git rev-parse "$BASE_SHA:packages/Loom")" = "$LOOM_SHA"
           git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
           test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
           test -z "$(git status --porcelain --untracked-files=no)"
+          git diff --check "$BASE_SHA" "$CANDIDATE_SHA"
           git diff --stat "$BASE_SHA" "$CANDIDATE_SHA"
           python3 - <<'PY'
           import os, subprocess
@@ -96,12 +99,12 @@ jobs:
           assert sorted(result.splitlines()) == expected, result
           PY
           sha256sum --check <<'HASHES'
-          0fce31a7836d57aa093f727c90cd3f600a3d07096f8f2d75ad3c8ca300153bea  packages/ImageDecodeXPC/Package.swift
+          20b98ab267c9c67295fd35612df20348a789c35849019b434279ab25c8a2ab20  packages/ImageDecodeXPC/Package.swift
           be009cc67af5aeac9d1ff954e69175fb95029e7db9bcfc3e5b9791509296717a  packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift
           8cfd6b3f607615a09a7580ae38065b86e8ca0e915cf9f223948dacef85968fbc  packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
-          5612099c7366e033c2d03d572924c756e2bdda9f9200ed7f2c0eebe15f4886f8  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
-          af85c5644dfd3ff883e53c1998c3deba5594eb0726d7dfa128dd621557665a2f  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift
-          d7a24b85440f4c6dcc871586ff1e625a8daa2419aa28b4c7aabe77f09b53cef8  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          9c0f4ff366160d46903e81f6cbab5a9353ba2d8e43b512b8c0c3562e8135cae7  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          bcaf69b3380dfd1af2372f46f6d734b035b8562b8d548cd82f703e4f519d30cc  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift
+          2521ab9344b4df93a5a199eadd07daafdde043afc6cdb8cbc17b33b3f0efb447  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
           6b56e5b5a31081d46a4b7c6d503c11235f37499486294c77753f8d25af0c520d  Resources/data/builtin-wallpaper-svg
           HASHES
       - name: Install public build dependencies and pinned native toolchains
@@ -160,10 +163,29 @@ jobs:
           import os, re, xml.etree.ElementTree as ET
           from pathlib import Path
           source = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift").read_text()
-          expected = set(re.findall(r"^\s*func (test\w+)\(", source, re.M))
-          assert len(expected) == 11, expected
-          assert {"testNanoSVGIsUprightAndUsesTheRequestedCanvas", "testNanoSVGRejectsUntrustedTextAndUnsupportedOptionsWithoutLosingTheHelper",
-                  "testEveryPageOfATIFFComesThroughTheClient", "testAFaxWithUnequalResolutionGetsItsShape", "testALargeTIFFIsScaledStripByStrip"} <= expected
+          expected = {
+              'testPicturesComeThroughTheClient',
+              'testPicturesConvertToDisplayP3AndKeepTheDefaultBytes',
+              'testStickerOutlineUsesTheRequestedDisplayColorSpace',
+              'testAnUnknownColorSpaceProfileIsRefusedByTheHelper',
+              'testUnsupportedFormatsWithDisplayP3AreRefusedCleanly',
+              'testPicturesAreTurnedAndScaledAsAsked',
+              'testWindowsBitmapsThroughTheClient',
+              'testBitmapThumbnailRespectsPixelLimitsAndRowOrder',
+              'testBitmapBoundsAndFormatRestrictions',
+              'testBitmapLockdownPersistsInTheHelper',
+              'testEveryPageOfATIFFComesThroughTheClient',
+              'testAFaxWithUnequalResolutionGetsItsShape',
+              'testALargeTIFFIsScaledStripByStrip',
+              'testStickerOutlinesAreDrawn',
+              'testNanoSVGIsUprightAndUsesTheRequestedCanvas',
+              'testNanoSVGRejectsUntrustedTextAndUnsupportedOptionsWithoutLosingTheHelper',
+              'testRefusedAndDamagedPicturesAreNotRememberedAndTheHelperKeepsRunning',
+              'testPicturesDecodedTogetherKeepTheirOwnPixelsWithinOneHelper',
+              'testAKilledHelperIsReplacedAndThePictureArrives',
+          }
+          observed_source = re.findall(r"^\s*func (test\w+)\(", source, re.M)
+          assert len(observed_source) == len(expected) == 19 and set(observed_source) == expected, observed_source
           root = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "svg-candidate.xml")
           cases = list(root.iter("testcase"))
           names = [re.split(r"[./]", case.attrib["name"])[-1] for case in cases]
@@ -188,7 +210,7 @@ jobs:
           test "$(git diff --name-only "$BASE_SHA")" = "$tests"
           test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
           grep -F 'case .svg, .svgNano, .svgPrepared, .svgSlots: return nil' packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
-          echo "d7a24b85440f4c6dcc871586ff1e625a8daa2419aa28b4c7aabe77f09b53cef8  $tests" | sha256sum --check
+          echo "2521ab9344b4df93a5a199eadd07daafdde043afc6cdb8cbc17b33b3f0efb447  $tests" | sha256sum --check
           scratch="$RUNNER_TEMP/svg-native-spm"
           swift test --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
             -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
@@ -223,6 +245,8 @@ jobs:
           detail = ET.tostring(failures[0], encoding="unicode")
           log = (directory / "svg-baseline-regression.log").read_text()
           assert "XCTUnwrap" in detail or "XCTUnwrap" in log, (detail, log)
+          assert any("ImageDecodeProcessTests.swift:446" in line and "XCTUnwrap" in line for line in log.splitlines()), log
+          assert "non-nil" in detail or "non-nil" in log, (detail, log)
           print("BASELINE: existing picture control passed and SVG Nano failed at XCTUnwrap as expected")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("### Baseline: existing confined picture control passed; SVG Nano regression failed at XCTUnwrap (expected)\n\n")
