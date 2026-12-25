@@ -1,0 +1,410 @@
+name: DocumentRecords PR4037 current native Linux package parity
+# Fork-only verification. This workflow must never be in the product PR.
+on:
+  push:
+    branches: [dot-document-records-current-native-ci]
+    paths: [.github/workflows/document-records-current-native.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: document-records-current-native-pinned-check
+  cancel-in-progress: false
+jobs:
+  document-records:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-document-records-current-native-ci' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE_SHA: 89dc34f756bd0ec1499cc57b863dc0ca270bf901
+      BASE_TREE: 998ca336dde585814462c00ec57ffa37764dd037
+      PUBLISHED_BASE_SHA: 6636e723527f3933f3126558e74027c7a5b1ec29
+      PUBLISHED_LOOM_SHA: dc33579ab04b3bd7c2ab9423b738fe1328190179
+      CANDIDATE_SHA: 7e336bc12e6f002c7de67904d90d0a4e758f6972
+      CANDIDATE_TREE: bc115bdc21d60f1c88b3e84ab256e214c828cb0e
+      LOOM_SHA: 905d747540d8f0f0550330a4242be35c839dbdd6
+      DICTATOR_SHA: f780baafd3a8a3a650ea7763d68de0058f640b03
+      CANDIDATE_EXPECTED_BLOBS: '{"packages/DocumentXPC/Sources/DocumentRecords/DocumentAttributedText.swift":"f2b0ff91dd1d3ff8098b38caa719d24babaad525","packages/DocumentXPC/Sources/DocumentRecords/DocumentMarkdownText.swift":"e37a7828c68b2e9e9ecaf6366164c232b01b7ebb","packages/DocumentXPC/Sources/DocumentRecords/DocumentTextPolicy.swift":"e9e6e49f898b04eacadcf173471f0c282ee01705","packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentMarkdownTextTests.swift":"ad092821790b77be1f2d85435225d201d6eb34db"}'
+      BASE_EXPECTED_BLOBS: '{"packages/DocumentXPC/Sources/DocumentRecords/DocumentAttributedText.swift":"d5cb184a85b64b02c9e1235ac5a8528a4ccfdb91","packages/DocumentXPC/Sources/DocumentRecords/DocumentMarkdownText.swift":"675cda2412982cedfe788a25a02f359fa7150e28","packages/DocumentXPC/Sources/DocumentRecords/DocumentTextPolicy.swift":"1a6b3b8d4586b084483f971aeb58b8602fe9ee16","packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentMarkdownTextTests.swift":"35e29f27aee225e3d67804dd1074df7e9da568f6"}'
+      UNCHANGED_EXPECTED_BLOBS: '{"packages/DocumentXPC/Sources/DocumentRecords/DocumentInlineMarkdown.swift":"e6cf61ea5a6df4f8979866e7e6c4a0edf97e7054","packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentRecordsTests.swift":"6d49f7d613d345c604ef29673172140195b5490d","packages/DocumentXPC/Sources/DocumentTextCore/DocumentMarkdownInlines.swift":"4b767d0dfe8409292372d7dd6213e95a5c30aa7c","packages/DocumentXPC/Package.swift":"54c91e396a561718534d536bcc200b841e473dae","packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentFailurePolicyTests.swift":"ecf81ffd44f2a903adbed1f13a9eda19dc51d217","packages/DocumentXPC/Tests/DocumentXPCTests/DocumentPoisonCoherenceTests.swift":"c41915b9f6109bafa9692c4de99109a6e4578309","packages/DocumentXPC/Tests/DocumentXPCTests/DocumentPoisonFileTests.swift":"1a584fe3843bf1bb6cbc4a8a4ec032d9fdba70cf","packages/DocumentXPC/Tests/DocumentXPCTests/DocumentPoisonRecoveryTests.swift":"7117e2c0b904dd979f905d7b5955f64b22a17e80","packages/DocumentXPC/Tests/DocumentProcessTests/DocumentProcessTests.swift":"b6fb2c35b5bc84374af62d92e57604e318a1ff1c"}'
+      SWIFT_ARCHIVE_SHA256: d43c5cd756284117b617ffc7a2bfa262073c2777eb13c26ef5f2fc68b6e28ef6
+      NATIVE: linux
+    steps:
+      - name: Record actual runner and verify native prerequisites
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          mkdir -p "$RUNNER_TEMP/document-evidence"
+          { date -u; uname -a; df -h; } | tee "$RUNNER_TEMP/document-evidence/machine.log"
+          cat /etc/os-release | tee -a "$RUNNER_TEMP/document-evidence/machine.log"
+          test "$(id -u)" -ne 0
+          # Required for real confined DocumentProcessTests. Never alter sandbox policy.
+          python3 - <<'PY' | tee "$RUNNER_TEMP/document-evidence/landlock.log"
+          import ctypes
+          libc = ctypes.CDLL(None, use_errno=True)
+          libc.syscall.restype = ctypes.c_long
+          version = libc.syscall(ctypes.c_long(444), ctypes.c_void_p(0), ctypes.c_size_t(0), ctypes.c_uint(1))
+          assert version >= 1, (version, ctypes.get_errno())
+          print('Landlock ABI', version)
+          with open('/proc/self/status') as f:
+              fields = {line.partition(':')[0]: line.partition(':')[2].strip() for line in f}
+          for key in ('Seccomp', 'Seccomp_filters', 'NoNewPrivs'):
+              assert key in fields, key
+              print(key, fields[key])
+          PY
+      - name: Checkout immutable published PR4037 for identity check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: published
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 64
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitmodules
+            /packages/DocumentXPC/
+      - name: Verify published four-file delta and net code deletion
+        working-directory: published
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          git merge-base --is-ancestor "$PUBLISHED_BASE_SHA" "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$PUBLISHED_LOOM_SHA"
+          test "$(git rev-parse "$PUBLISHED_BASE_SHA:packages/Loom")" = "$PUBLISHED_LOOM_SHA"
+          git diff --check "$PUBLISHED_BASE_SHA" "$CANDIDATE_SHA"
+          git diff --stat "$PUBLISHED_BASE_SHA" "$CANDIDATE_SHA" | tee "$RUNNER_TEMP/document-evidence/published-diff.log"
+          python3 - <<'PY' | tee -a "$RUNNER_TEMP/document-evidence/published-diff.log"
+          import os,json,subprocess
+          def git(*a): return subprocess.check_output(['git',*a],text=True).strip()
+          base,head=os.environ['PUBLISHED_BASE_SHA'],os.environ['CANDIDATE_SHA']
+          old=json.loads(os.environ['BASE_EXPECTED_BLOBS']); new=json.loads(os.environ['CANDIDATE_EXPECTED_BLOBS'])
+          assert set(old)==set(new)==set(git('diff','--name-only',base,head).splitlines())
+          for path in old:
+              assert git('rev-parse',base+':'+path)==old[path],path
+              assert git('rev-parse',head+':'+path)==git('hash-object',path)==new[path],path
+          lines=[line.split('\t') for line in git('diff','--numstat',base,head).splitlines()]
+          source=sum(int(a)-int(d) for a,d,p in lines if '/Sources/' in p);total=sum(int(a)-int(d) for a,d,p in lines)
+          assert (source,total)==(-12,-2),(source,total)
+          print('Verified exact published source/test changes, net lines',source,total)
+          PY
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Checkout full immutable official current source for genuine tests and lints
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.BASE_SHA }}
+          path: app
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 1
+      - name: Verify current original source, revised manifest, poison suite and dependency pins
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$BASE_TREE"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse HEAD:tools/agent-harness)" = "$DICTATOR_SHA"
+          python3 - <<'PY' | tee "$RUNNER_TEMP/document-evidence/current-source.log"
+          import os,json,re,subprocess
+          from pathlib import Path
+          def git(*a): return subprocess.check_output(['git',*a],text=True).strip()
+          old=json.loads(os.environ['BASE_EXPECTED_BLOBS']); unchanged=json.loads(os.environ['UNCHANGED_EXPECTED_BLOBS'])
+          for path,digest in {**old,**unchanged}.items():
+              assert git('rev-parse','HEAD:'+path)==git('hash-object',path)==digest,path
+              print(digest,path)
+          root=Path(os.environ['RUNNER_TEMP'])/'document-evidence'
+          names=re.compile(r'\bfunc\s+(test\w+)\s*\(')
+          stock=sorted(name for p in Path('packages/DocumentXPC/Tests/DocumentRecordsTests').glob('*.swift') for name in names.findall(p.read_text()))
+          assert len(stock)==len(set(stock))==42,stock
+          assert 'testInlineMarkdownRangesFollowCharacterBoundaries' in stock
+          assert 'testUnavailableLedgerRecoversAndRetriesPendingKeysInBatches' in stock
+          assert 'testAllTextRecordsUseUTF16ScalarBoundaries' not in stock
+          (root/'expected-stock-record-tests.txt').write_text('\n'.join(stock)+'\n')
+          poison=Path('packages/DocumentXPC/Tests/DocumentXPCTests')
+          files=('DocumentPoisonCoherenceTests.swift','DocumentPoisonFileTests.swift','DocumentPoisonRecoveryTests.swift')
+          ps=sorted(name for file in files for name in names.findall((poison/file).read_text()))
+          assert len(ps)==len(set(ps))==16,ps
+          (root/'expected-poison-tests.txt').write_text('\n'.join(ps)+'\n')
+          print('Exact current stock records methods:',len(stock),'poison methods:',len(ps))
+          PY
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          test -d tools/agent-harness/Packages
+          test -z "$(git status --porcelain --untracked-files=no)"
+          { git ls-tree HEAD packages/Loom tools/agent-harness; git rev-parse HEAD; git show -s --format=%s HEAD; } | tee "$RUNNER_TEMP/document-evidence/pins.log"
+      - name: Install pinned Swift and genuine portable helper dependencies (Linux)
+        run: |
+          set -euo pipefail
+          test "$(df --output=avail -k "$RUNNER_TEMP" | tail -1)" -ge $((9 * 1024 * 1024))
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang pkg-config libcurl4-openssl-dev libicu-dev libxml2-dev libsqlite3-dev libedit-dev zlib1g-dev libncurses-dev libfreetype6-dev libfontconfig1-dev fonts-dejavu-core tesseract-ocr tesseract-ocr-eng libtesseract5 liblept5
+          archive="$RUNNER_TEMP/document-swift.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 1800 \
+            https://download.swift.org/swift-6.4.4-release/ubuntu2404/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-ubuntu24.04.tar.gz \
+            --output "$archive"
+          echo "$SWIFT_ARCHIVE_SHA256  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/document-swift"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/document-swift" --strip-components=1
+          rm "$archive"
+          export PATH="$RUNNER_TEMP/document-swift/usr/bin:$PATH"
+          swift --version | tee "$RUNNER_TEMP/document-evidence/swift.log"
+          grep -F 'Swift version 6.4.4' "$RUNNER_TEMP/document-evidence/swift.log"
+          echo "$RUNNER_TEMP/document-swift/usr/bin" >> "$GITHUB_PATH"
+          tesseract --version | tee "$RUNNER_TEMP/document-evidence/tesseract.log"
+          tesseract --list-langs | tee -a "$RUNNER_TEMP/document-evidence/tesseract.log"
+          grep -x 'eng' "$RUNNER_TEMP/document-evidence/tesseract.log"
+      - name: Verify actual updated official Linux package manifest
+        working-directory: app
+        run: |
+          set -euo pipefail
+          swift --version | tee "$RUNNER_TEMP/document-evidence/swift.log"
+          grep -F 'Swift version 6.4.4' "$RUNNER_TEMP/document-evidence/swift.log"
+          swift package --package-path packages/DocumentXPC --scratch-path "$RUNNER_TEMP/document-spm" --manifest-cache none dump-package > "$RUNNER_TEMP/document-evidence/manifest.json"
+          python3 - <<'PY'
+          import os,json
+          from pathlib import Path
+          m=json.loads((Path(os.environ['RUNNER_TEMP'])/'document-evidence'/'manifest.json').read_text())
+          targets={t['name']:t for t in m['targets']}
+          expected=('DocumentRecordsTests','DocumentClientCoreTests','DocumentImportCoreTests','DocumentTextCoreTests','DocumentMessagesTests','DocumentProcessTests','DocumentXPCTests')
+          assert targets['DocumentRecords']['type']=='regular' and all(targets[k]['type']=='test' for k in expected),targets
+          for name in ('DocumentService','DocumentFastService','DocumentRecognitionService'):
+              assert targets[name]['type']=='executable',(name,targets)
+          assert set(targets['DocumentXPCTests']['sources'])=={'DocumentPoisonCoherenceTests.swift','DocumentPoisonFileTests.swift','DocumentPoisonRecoveryTests.swift'},targets['DocumentXPCTests']
+          assert not {'DocumentNative','DocumentServer'} & set(targets)
+          print('Verified actual current Linux targets:',{k:v['type'] for k,v in targets.items()})
+          print('Actual current poison whitelist:',targets['DocumentXPCTests']['sources'])
+          PY
+      - name: Record stock complete-source dependency and Swift-size lints
+        working-directory: app
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/document-evidence"
+          for name in deps swift-size; do
+            set +e
+            python3 -B "tools/lint-$name" --ci 2>&1 | tee "$session/stock-lint-$name.log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            printf '%s\n' "$rc" > "$session/stock-lint-$name.exit"
+          done
+      - name: Apply and verify exact published patch on current official source
+        working-directory: app
+        env:
+          FIX_PATCH_B64: 'ZGlmZiAtLWdpdCBhL3BhY2thZ2VzL0RvY3VtZW50WFBDL1NvdXJjZXMvRG9jdW1lbnRSZWNvcmRzL0RvY3VtZW50QXR0cmlidXRlZFRleHQuc3dpZnQgYi9wYWNrYWdlcy9Eb2N1bWVudFhQQy9Tb3VyY2VzL0RvY3VtZW50UmVjb3Jkcy9Eb2N1bWVudEF0dHJpYnV0ZWRUZXh0LnN3aWZ0CmluZGV4IGQ1Y2IxODRhODViNjRiMDJjOWUxMjM1YWM1YTg1MjhhNGNjZmRiOTEuLmYyYjBmZjkxZGQxZDNmZjgwOThiMzhjYWE3MTlkMjRiYWJhYWQ1MjUgMTAwNjQ0Ci0tLSBhL3BhY2thZ2VzL0RvY3VtZW50WFBDL1NvdXJjZXMvRG9jdW1lbnRSZWNvcmRzL0RvY3VtZW50QXR0cmlidXRlZFRleHQuc3dpZnQKKysrIGIvcGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFJlY29yZHMvRG9jdW1lbnRBdHRyaWJ1dGVkVGV4dC5zd2lmdApAQCAtNzIsMjQgKzcyLDcgQEAgcHVibGljIHN0cnVjdCBEb2N1bWVudEF0dHJpYnV0ZWRUZXh0OiBDb2RhYmxlIHsKIAogICAgIHByaXZhdGUgc3RhdGljIGZ1bmMgdmFsaWRhdGUodGV4dDogU3RyaW5nLCBydW5zOiBbRG9jdW1lbnRUZXh0UnVuXSkgLT4gQm9vbCB7CiAgICAgICAgIGd1YXJkIHJ1bnMuY291bnQgPD0gRG9jdW1lbnRMaW1pdHMubWF4aW11bVJ1bnMgZWxzZSB7IHJldHVybiBmYWxzZSB9Ci0gICAgICAgIHZhciB1dGYxNkNvdW50ID0gMAotICAgICAgICB2YXIgaGFzU3Vycm9nYXRlID0gZmFsc2UKLSAgICAgICAgZm9yIGIgaW4gdGV4dC51dGY4IHsKLSAgICAgICAgICAgIGlmIGIgPCAweDgwIHsKLSAgICAgICAgICAgICAgICB1dGYxNkNvdW50ICs9IDEKLSAgICAgICAgICAgIH0gZWxzZSBpZiBiID49IDB4ZjAgewotICAgICAgICAgICAgICAgIHV0ZjE2Q291bnQgKz0gMgotICAgICAgICAgICAgICAgIGhhc1N1cnJvZ2F0ZSA9IHRydWUKLSAgICAgICAgICAgIH0gZWxzZSBpZiBiID49IDB4YzAgewotICAgICAgICAgICAgICAgIHV0ZjE2Q291bnQgKz0gMQotICAgICAgICAgICAgfQotICAgICAgICB9Ci0gICAgICAgIGd1YXJkIHV0ZjE2Q291bnQgPD0gRG9jdW1lbnRMaW1pdHMubWF4aW11bVRleHRVbml0cyBlbHNlIHsgcmV0dXJuIGZhbHNlIH0KLSAgICAgICAgbGV0IG5lZWRzVW5pdHMgPSBoYXNTdXJyb2dhdGUgfHwgcnVucy5jb250YWlucyB7ICQwLmF0dGFjaG1lbnQgIT0gbmlsIH0KLSAgICAgICAgbGV0IHVuaXRzID0gbmVlZHNVbml0cyA/IEFycmF5KHRleHQudXRmMTYpIDogW10KLSAgICAgICAgZnVuYyBib3VuZGFyeShfIGluZGV4OiBJbnQpIC0+IEJvb2wgewotICAgICAgICAgICAgIWhhc1N1cnJvZ2F0ZSB8fCBpbmRleCA9PSAwIHx8IGluZGV4ID09IHVuaXRzLmNvdW50IHx8ICEoMHhkYzAwIC4uLiAweGRmZmYpLmNvbnRhaW5zKHVuaXRzW2luZGV4XSkgfHwgISgweGQ4MDAgLi4uIDB4ZGJmZikuY29udGFpbnModW5pdHNbaW5kZXggLSAxXSkKLSAgICAgICAgfQorICAgICAgICBndWFyZCBsZXQgdXRmMTYgPSBEb2N1bWVudFVURjE2KHRleHQsIG1heGltdW06IERvY3VtZW50TGltaXRzLm1heGltdW1UZXh0VW5pdHMsIG5lZWRzVW5pdHM6IHJ1bnMuY29udGFpbnMgeyAkMC5hdHRhY2htZW50ICE9IG5pbCB9KSBlbHNlIHsgcmV0dXJuIGZhbHNlIH0KICAgICAgICAgZnVuYyBjb2xvcihfIHZhbHVlOiBbRG91YmxlXT8pIC0+IEJvb2wgewogICAgICAgICAgICAgZ3VhcmQgbGV0IHZhbHVlIGVsc2UgeyByZXR1cm4gdHJ1ZSB9CiAgICAgICAgICAgICByZXR1cm4gdmFsdWUuY291bnQgPT0gNCAmJgpAQCAtMTAyLDEzICs4NSwxMyBAQCBwdWJsaWMgc3RydWN0IERvY3VtZW50QXR0cmlidXRlZFRleHQ6IENvZGFibGUgewogICAgICAgICB2YXIgYXR0YWNobWVudEJ5dGVzID0gMAogICAgICAgICB2YXIgYXR0YWNobWVudENvdW50ID0gMAogICAgICAgICBmb3IgcnVuIGluIHJ1bnMgewotICAgICAgICAgICAgZ3VhcmQgcnVuLmxvY2F0aW9uID49IGVuZCwgcnVuLmxvY2F0aW9uIDw9IHV0ZjE2Q291bnQsIHJ1bi5sZW5ndGggPiAwLCBydW4ubGVuZ3RoIDw9IHV0ZjE2Q291bnQgLSBydW4ubG9jYXRpb24sIGJvdW5kYXJ5KHJ1bi5sb2NhdGlvbiksIGJvdW5kYXJ5KHJ1bi5sb2NhdGlvbiArIHJ1bi5sZW5ndGgpLCAocnVuLmZvbnROYW1lPy51dGY4LmNvdW50ID8/IDApIDw9IDI1NiwgKHJ1bi5saW5rPy51dGY4LmNvdW50ID8/IDApIDw9IDgxOTIsIGNvbG9yKHJ1bi5mb3JlZ3JvdW5kKSwgY29sb3IocnVuLmJhY2tncm91bmQpIGVsc2UgeyByZXR1cm4gZmFsc2UgfQorICAgICAgICAgICAgZ3VhcmQgcnVuLmxvY2F0aW9uID49IGVuZCwgcnVuLmxvY2F0aW9uIDw9IHV0ZjE2LmNvdW50LCBydW4ubGVuZ3RoID4gMCwgcnVuLmxlbmd0aCA8PSB1dGYxNi5jb3VudCAtIHJ1bi5sb2NhdGlvbiwgdXRmMTYuYm91bmRhcnkocnVuLmxvY2F0aW9uKSwgdXRmMTYuYm91bmRhcnkocnVuLmxvY2F0aW9uICsgcnVuLmxlbmd0aCksIChydW4uZm9udE5hbWU/LnV0ZjguY291bnQgPz8gMCkgPD0gMjU2LCAocnVuLmxpbms/LnV0ZjguY291bnQgPz8gMCkgPD0gODE5MiwgY29sb3IocnVuLmZvcmVncm91bmQpLCBjb2xvcihydW4uYmFja2dyb3VuZCkgZWxzZSB7IHJldHVybiBmYWxzZSB9CiAgICAgICAgICAgICBpZiBsZXQgc2l6ZSA9IHJ1bi5mb250U2l6ZSwgIXNpemUuaXNGaW5pdGUgfHwgc2l6ZSA8IDEgfHwgc2l6ZSA+IDUxMiB7IHJldHVybiBmYWxzZSB9CiAgICAgICAgICAgICBpZiBsZXQgYWxpZ25tZW50ID0gcnVuLmFsaWdubWVudCwgYWxpZ25tZW50IDwgMCB8fCBhbGlnbm1lbnQgPiA0IHsgcmV0dXJuIGZhbHNlIH0KICAgICAgICAgICAgIGlmIGxldCB1bmRlcmxpbmUgPSBydW4udW5kZXJsaW5lLCB1bmRlcmxpbmUgPCAwIHx8IHVuZGVybGluZSA+IDB4ZmZmZiB7IHJldHVybiBmYWxzZSB9CiAgICAgICAgICAgICBpZiBsZXQgc3RyaWtldGhyb3VnaCA9IHJ1bi5zdHJpa2V0aHJvdWdoLCBzdHJpa2V0aHJvdWdoIDwgMCB8fCBzdHJpa2V0aHJvdWdoID4gMHhmZmZmIHsgcmV0dXJuIGZhbHNlIH0KICAgICAgICAgICAgIGlmIGxldCBhdHRhY2htZW50ID0gcnVuLmF0dGFjaG1lbnQgewotICAgICAgICAgICAgICAgIGd1YXJkIGF0dGFjaG1lbnQuaXNWYWxpZCwgcnVuLmxlbmd0aCA9PSAxLCB1bml0c1tydW4ubG9jYXRpb25dID09IDB4ZmZmYywgYXR0YWNobWVudC5kYXRhLmNvdW50IDw9IERvY3VtZW50VGV4dEF0dGFjaG1lbnQubWF4aW11bUJ5dGVzIC0gYXR0YWNobWVudEJ5dGVzIGVsc2UgeyByZXR1cm4gZmFsc2UgfQorICAgICAgICAgICAgICAgIGd1YXJkIGF0dGFjaG1lbnQuaXNWYWxpZCwgcnVuLmxlbmd0aCA9PSAxLCB1dGYxNi51bml0c1tydW4ubG9jYXRpb25dID09IDB4ZmZmYywgYXR0YWNobWVudC5kYXRhLmNvdW50IDw9IERvY3VtZW50VGV4dEF0dGFjaG1lbnQubWF4aW11bUJ5dGVzIC0gYXR0YWNobWVudEJ5dGVzIGVsc2UgeyByZXR1cm4gZmFsc2UgfQogICAgICAgICAgICAgICAgIGF0dGFjaG1lbnRCeXRlcyArPSBhdHRhY2htZW50LmRhdGEuY291bnQKICAgICAgICAgICAgICAgICBndWFyZCAoYXR0YWNobWVudC5wcmV2aWV3Py5kYXRhLmNvdW50ID8/IDApIDw9IERvY3VtZW50VGV4dEF0dGFjaG1lbnQubWF4aW11bUJ5dGVzIC0gYXR0YWNobWVudEJ5dGVzIGVsc2UgeyByZXR1cm4gZmFsc2UgfQogICAgICAgICAgICAgICAgIGF0dGFjaG1lbnRCeXRlcyArPSBhdHRhY2htZW50LnByZXZpZXc/LmRhdGEuY291bnQgPz8gMApkaWZmIC0tZ2l0IGEvcGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFJlY29yZHMvRG9jdW1lbnRNYXJrZG93blRleHQuc3dpZnQgYi9wYWNrYWdlcy9Eb2N1bWVudFhQQy9Tb3VyY2VzL0RvY3VtZW50UmVjb3Jkcy9Eb2N1bWVudE1hcmtkb3duVGV4dC5zd2lmdAppbmRleCA2NzVjZGEyNDEyOTgyY2VkZmU3ODhhMjVhMDJmMzU5ZmE3MTUwZTI4Li5lMzdhNzgyOGM2OGIyZTllOWVjYWY2MzY2MTY0YzIzMmIwMWI3ZWJiIDEwMDY0NAotLS0gYS9wYWNrYWdlcy9Eb2N1bWVudFhQQy9Tb3VyY2VzL0RvY3VtZW50UmVjb3Jkcy9Eb2N1bWVudE1hcmtkb3duVGV4dC5zd2lmdAorKysgYi9wYWNrYWdlcy9Eb2N1bWVudFhQQy9Tb3VyY2VzL0RvY3VtZW50UmVjb3Jkcy9Eb2N1bWVudE1hcmtkb3duVGV4dC5zd2lmdApAQCAtMTA0LDI4ICsxMDQsMTIgQEAgcHVibGljIHN0cnVjdCBEb2N1bWVudE1hcmtkb3duVGV4dDogQ29kYWJsZSB7CiAKICAgICBwcml2YXRlIHN0YXRpYyBmdW5jIHZhbGlkYXRlKHRleHQ6IFN0cmluZywgcnVuczogW1J1bl0pIC0+IEJvb2wgewogICAgICAgICBndWFyZCBydW5zLmNvdW50IDw9IDIwXzAwMCBlbHNlIHsgcmV0dXJuIGZhbHNlIH0KLSAgICAgICAgdmFyIHV0ZjE2Q291bnQgPSAwCi0gICAgICAgIHZhciBoYXNTdXJyb2dhdGUgPSBmYWxzZQotICAgICAgICBmb3IgYiBpbiB0ZXh0LnV0ZjggewotICAgICAgICAgICAgaWYgYiA8IDB4ODAgewotICAgICAgICAgICAgICAgIHV0ZjE2Q291bnQgKz0gMQotICAgICAgICAgICAgfSBlbHNlIGlmIGIgPj0gMHhmMCB7Ci0gICAgICAgICAgICAgICAgdXRmMTZDb3VudCArPSAyCi0gICAgICAgICAgICAgICAgaGFzU3Vycm9nYXRlID0gdHJ1ZQotICAgICAgICAgICAgfSBlbHNlIGlmIGIgPj0gMHhjMCB7Ci0gICAgICAgICAgICAgICAgdXRmMTZDb3VudCArPSAxCi0gICAgICAgICAgICB9Ci0gICAgICAgIH0KLSAgICAgICAgZ3VhcmQgdXRmMTZDb3VudCA8PSA0MDBfMDAwIGVsc2UgeyByZXR1cm4gZmFsc2UgfQotICAgICAgICBsZXQgdW5pdHMgPSBoYXNTdXJyb2dhdGUgPyBBcnJheSh0ZXh0LnV0ZjE2KSA6IFtdCi0gICAgICAgIGZ1bmMgYm91bmRhcnkoXyBpbmRleDogSW50KSAtPiBCb29sIHsKLSAgICAgICAgICAgICFoYXNTdXJyb2dhdGUgfHwgaW5kZXggPT0gMCB8fCBpbmRleCA9PSB1bml0cy5jb3VudCB8fCAhKDB4ZGMwMCAuLi4gMHhkZmZmKS5jb250YWlucyh1bml0c1tpbmRleF0pIHx8ICEoMHhkODAwIC4uLiAweGRiZmYpLmNvbnRhaW5zKHVuaXRzW2luZGV4IC0gMV0pCi0gICAgICAgIH0KKyAgICAgICAgZ3VhcmQgbGV0IHV0ZjE2ID0gRG9jdW1lbnRVVEYxNih0ZXh0LCBtYXhpbXVtOiA0MDBfMDAwKSBlbHNlIHsgcmV0dXJuIGZhbHNlIH0KICAgICAgICAgdmFyIGVuZCA9IDAKICAgICAgICAgdmFyIG5vZGVzOiBbSW50OiAoY29tcG9uZW50OiBDb21wb25lbnQsIHBhcmVudDogSW50KV0gPSBbOl0KICAgICAgICAgdmFyIHRvdGFsU3RyaW5ncyA9IDAKICAgICAgICAgZm9yIHJ1biBpbiBydW5zIHsKLSAgICAgICAgICAgIGd1YXJkIHJ1bi5sb2NhdGlvbiA9PSBlbmQsIHJ1bi5sZW5ndGggPiAwLCBydW4ubGVuZ3RoIDw9IHV0ZjE2Q291bnQgLSBlbmQsIGJvdW5kYXJ5KGVuZCksIGJvdW5kYXJ5KGVuZCArIHJ1bi5sZW5ndGgpLCBydW4uY29tcG9uZW50cy5jb3VudCA8PSAxMjgsIHJ1bi5pbmxpbmUgPD0gMHgxZmYgZWxzZSB7IHJldHVybiBmYWxzZSB9CisgICAgICAgICAgICBndWFyZCBydW4ubG9jYXRpb24gPT0gZW5kLCBydW4ubGVuZ3RoID4gMCwgcnVuLmxlbmd0aCA8PSB1dGYxNi5jb3VudCAtIGVuZCwgdXRmMTYuYm91bmRhcnkoZW5kKSwgdXRmMTYuYm91bmRhcnkoZW5kICsgcnVuLmxlbmd0aCksIHJ1bi5jb21wb25lbnRzLmNvdW50IDw9IDEyOCwgcnVuLmlubGluZSA8PSAweDFmZiBlbHNlIHsgcmV0dXJuIGZhbHNlIH0KICAgICAgICAgICAgIHZhciBwYXJlbnQgPSAwCiAgICAgICAgICAgICBmb3IgY29tcG9uZW50IGluIHJ1bi5jb21wb25lbnRzLnJldmVyc2VkKCkgewogICAgICAgICAgICAgICAgIGd1YXJkIGNvbXBvbmVudC5pc1ZhbGlkQmxvY2sgZWxzZSB7IHJldHVybiBmYWxzZSB9CkBAIC0xNTQsNiArMTM4LDYgQEAgcHVibGljIHN0cnVjdCBEb2N1bWVudE1hcmtkb3duVGV4dDogQ29kYWJsZSB7CiAgICAgICAgICAgICB9CiAgICAgICAgICAgICBlbmQgKz0gcnVuLmxlbmd0aAogICAgICAgICB9Ci0gICAgICAgIHJldHVybiBlbmQgPT0gdXRmMTZDb3VudAorICAgICAgICByZXR1cm4gZW5kID09IHV0ZjE2LmNvdW50CiAgICAgfQogfQpkaWZmIC0tZ2l0IGEvcGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFJlY29yZHMvRG9jdW1lbnRUZXh0UG9saWN5LnN3aWZ0IGIvcGFja2FnZXMvRG9jdW1lbnRYUEMvU291cmNlcy9Eb2N1bWVudFJlY29yZHMvRG9jdW1lbnRUZXh0UG9saWN5LnN3aWZ0CmluZGV4IDFhNmIzYjhkNDU4NmIwODQ0ODNmOTcxYWViNThiODYwMmZlOWVlMTYuLmU5ZTZlNDlmODk4YjA0ZWFjYWRjZjE3MzQ3MWYwYzI4MmVlMDE3MDUgMTAwNjQ0Ci0tLSBhL3BhY2thZ2VzL0RvY3VtZW50WFBDL1NvdXJjZXMvRG9jdW1lbnRSZWNvcmRzL0RvY3VtZW50VGV4dFBvbGljeS5zd2lmdAorKysgYi9wYWNrYWdlcy9Eb2N1bWVudFhQQy9Tb3VyY2VzL0RvY3VtZW50UmVjb3Jkcy9Eb2N1bWVudFRleHRQb2xpY3kuc3dpZnQKQEAgLTEwNCwzICsxMDQsMjQgQEAgZXh0ZW5zaW9uIERvY3VtZW50QXR0cmlidXRlZFRleHQgewogICAgICAgICB9CiAgICAgfQogfQorCitzdHJ1Y3QgRG9jdW1lbnRVVEYxNiB7CisgICAgbGV0IGNvdW50OiBJbnQsIHVuaXRzOiBbVUludDE2XQorICAgIHByaXZhdGUgbGV0IGhhc1N1cnJvZ2F0ZTogQm9vbAorCisgICAgaW5pdD8oXyB0ZXh0OiBTdHJpbmcsIG1heGltdW06IEludCwgbmVlZHNVbml0czogQGF1dG9jbG9zdXJlICgpIC0+IEJvb2wgPSBmYWxzZSkgeworICAgICAgICB2YXIgY291bnQgPSAwLCBoYXNTdXJyb2dhdGUgPSBmYWxzZQorICAgICAgICBmb3IgYiBpbiB0ZXh0LnV0ZjggeworICAgICAgICAgICAgaWYgYiA8IDB4ODAgeyBjb3VudCArPSAxIH0KKyAgICAgICAgICAgIGVsc2UgaWYgYiA+PSAweGYwIHsgY291bnQgKz0gMjsgaGFzU3Vycm9nYXRlID0gdHJ1ZSB9CisgICAgICAgICAgICBlbHNlIGlmIGIgPj0gMHhjMCB7IGNvdW50ICs9IDEgfQorICAgICAgICB9CisgICAgICAgIGd1YXJkIGNvdW50IDw9IG1heGltdW0gZWxzZSB7IHJldHVybiBuaWwgfQorICAgICAgICAoc2VsZi5jb3VudCwgc2VsZi5oYXNTdXJyb2dhdGUpID0gKGNvdW50LCBoYXNTdXJyb2dhdGUpCisgICAgICAgIHVuaXRzID0gaGFzU3Vycm9nYXRlIHx8IG5lZWRzVW5pdHMoKSA/IEFycmF5KHRleHQudXRmMTYpIDogW10KKyAgICB9CisKKyAgICBmdW5jIGJvdW5kYXJ5KF8gaW5kZXg6IEludCkgLT4gQm9vbCB7CisgICAgICAgICFoYXNTdXJyb2dhdGUgfHwgaW5kZXggPT0gMCB8fCBpbmRleCA9PSB1bml0cy5jb3VudCB8fCAhKDB4ZGMwMCAuLi4gMHhkZmZmKS5jb250YWlucyh1bml0c1tpbmRleF0pIHx8ICEoMHhkODAwIC4uLiAweGRiZmYpLmNvbnRhaW5zKHVuaXRzW2luZGV4IC0gMV0pCisgICAgfQorfQpkaWZmIC0tZ2l0IGEvcGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRSZWNvcmRzVGVzdHMvRG9jdW1lbnRNYXJrZG93blRleHRUZXN0cy5zd2lmdCBiL3BhY2thZ2VzL0RvY3VtZW50WFBDL1Rlc3RzL0RvY3VtZW50UmVjb3Jkc1Rlc3RzL0RvY3VtZW50TWFya2Rvd25UZXh0VGVzdHMuc3dpZnQKaW5kZXggMzVlMjlmMjdhZWUyMjVlM2Q2NzgwNGRkMTA3NGRmN2U5ZGE1NjhmNi4uYWQwOTI4MjE3OTBiNzdiZTFmMmQ4NTQzNTIyNWQyMDFkNmViMzRkYiAxMDA2NDQKLS0tIGEvcGFja2FnZXMvRG9jdW1lbnRYUEMvVGVzdHMvRG9jdW1lbnRSZWNvcmRzVGVzdHMvRG9jdW1lbnRNYXJrZG93blRleHRUZXN0cy5zd2lmdAorKysgYi9wYWNrYWdlcy9Eb2N1bWVudFhQQy9UZXN0cy9Eb2N1bWVudFJlY29yZHNUZXN0cy9Eb2N1bWVudE1hcmtkb3duVGV4dFRlc3RzLnN3aWZ0CkBAIC00Nyw2ICs0NywxNiBAQCBmaW5hbCBjbGFzcyBEb2N1bWVudE1hcmtkb3duVGV4dFRlc3RzOiBYQ1Rlc3RDYXNlIHsKICAgICAgICAgfQogICAgIH0KIAorICAgIGZ1bmMgdGVzdEFsbFRleHRSZWNvcmRzVXNlVVRGMTZTY2FsYXJCb3VuZGFyaWVzKCkgeworICAgICAgICBsZXQgdGV4dCA9ICJh8J+YgGVcdXszMDF9IiwgY291bnQgPSB0ZXh0LnV0ZjE2LmNvdW50CisgICAgICAgIGZvciBvZmZzZXQgaW4gMSAuLjwgY291bnQgeworICAgICAgICAgICAgbGV0IHZhbGlkID0gb2Zmc2V0ICE9IDIKKyAgICAgICAgICAgIFhDVEFzc2VydEVxdWFsKERvY3VtZW50TWFya2Rvd25UZXh0KHRleHQ6IHRleHQsIHJ1bnM6IFtydW4oW3BhcmFncmFwaF0sIGxlbmd0aDogb2Zmc2V0KSwgcnVuKFtwYXJhZ3JhcGhdLCBsb2NhdGlvbjogb2Zmc2V0LCBsZW5ndGg6IGNvdW50IC0gb2Zmc2V0KV0pLmlzVmFsaWQsIHZhbGlkKQorICAgICAgICAgICAgWENUQXNzZXJ0RXF1YWwoRG9jdW1lbnRBdHRyaWJ1dGVkVGV4dCh0ZXh0OiB0ZXh0LCBydW5zOiBbLmluaXQobG9jYXRpb246IG9mZnNldCwgbGVuZ3RoOiBjb3VudCAtIG9mZnNldCldKS5pc1ZhbGlkLCB2YWxpZCkKKyAgICAgICAgICAgIFhDVEFzc2VydEVxdWFsKERvY3VtZW50SW5saW5lTWFya2Rvd24odGV4dDogdGV4dCwgZW50aXRpZXM6IFsuaW5pdChyYW5nZTogb2Zmc2V0IC4uPCBjb3VudCwgdHlwZTogLkJvbGQpXSwgd2FudHNQYWdlOiBmYWxzZSkuaXNWYWxpZCwgdmFsaWQpCisgICAgICAgIH0KKyAgICB9CisKICAgICBmdW5jIHRlc3RTYW5pdGl6ZWRUZXh0SGFzTm9JbWFnZXNBbmRPbmx5U2FmZUxpbmtzKCkgewogICAgICAgICBYQ1RBc3NlcnRUcnVlKERvY3VtZW50TWFya2Rvd25UZXh0KHRleHQ6ICJ4IiwgcnVuczogW3J1bihbcGFyYWdyYXBoXSwgbGluazogImh0dHBzOi8vZXhhbXBsZS5jb20iKV0pLmlzU2FuaXRpemVkKQogICAgICAgICBYQ1RBc3NlcnRGYWxzZShEb2N1bWVudE1hcmtkb3duVGV4dCh0ZXh0OiAieCIsIHJ1bnM6IFtydW4oW3BhcmFncmFwaF0sIGxpbms6ICJmaWxlOi8vL2V0Yy9ob3N0cyIpXSkuaXNTYW5pdGl6ZWQpCg=='
+          FIX_PATCH_SHA256: 'a00299309af6cec2210facd7c529f41e20e2eebf6f451041c3a52291f8659c99'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          session="$RUNNER_TEMP/document-evidence"
+          printf '%s' "$FIX_PATCH_B64" | base64 -d > "$session/published.patch"
+          printf '%s  %s\n' "$FIX_PATCH_SHA256" "$session/published.patch" | sha256sum -c -
+          git apply --check --index "$session/published.patch"
+          git apply --index "$session/published.patch"
+          git diff --cached --check
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --stat | tee "$session/current-patch-stat.log"
+          python3 - <<'PY' | tee "$session/current-patch-verify.log"
+          import os,json,re,subprocess
+          from pathlib import Path
+          def git(*a): return subprocess.check_output(['git',*a],text=True).strip()
+          old=json.loads(os.environ['BASE_EXPECTED_BLOBS']);new=json.loads(os.environ['CANDIDATE_EXPECTED_BLOBS']);unchanged=json.loads(os.environ['UNCHANGED_EXPECTED_BLOBS'])
+          assert set(git('diff','--cached','--name-only').splitlines())==set(new)
+          for path,digest in old.items(): assert git('rev-parse','HEAD:'+path)==digest,path
+          for path,digest in new.items(): assert git('rev-parse',':'+path)==git('hash-object',path)==digest,path
+          for path,digest in unchanged.items():
+              assert git('rev-parse','HEAD:'+path)==git('rev-parse',':'+path)==git('hash-object',path)==digest,path
+          lines=[line.split('\t') for line in git('diff','--cached','--numstat').splitlines()]
+          source=sum(int(a)-int(d) for a,d,p in lines if '/Sources/' in p);total=sum(int(a)-int(d) for a,d,p in lines)
+          assert (source,total)==(-12,-2),(source,total)
+          e=Path(os.environ['RUNNER_TEMP'])/'document-evidence'
+          stock=set((e/'expected-stock-record-tests.txt').read_text().splitlines())
+          names=re.compile(r'\bfunc\s+(test\w+)\s*\(')
+          current=sorted(n for p in Path('packages/DocumentXPC/Tests/DocumentRecordsTests').glob('*.swift') for n in names.findall(p.read_text()))
+          assert len(current)==len(set(current))==43
+          assert set(current)==stock|{'testAllTextRecordsUseUTF16ScalarBoundaries'},current
+          (e/'expected-record-tests.txt').write_text('\n'.join(current)+'\n')
+          print('Exact current four reviewed changes; preserved manifest, inline source and poison suite; net lines:',source,total)
+          print('Current records methods with same published parity test:',len(current))
+          PY
+      - name: Record candidate complete-source dependency and Swift-size lints
+        working-directory: app
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/document-evidence"
+          for name in deps swift-size; do
+            set +e
+            python3 -B "tools/lint-$name" --ci 2>&1 | tee "$session/candidate-lint-$name.log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            printf '%s\n' "$rc" > "$session/candidate-lint-$name.exit"
+          done
+      - name: Run candidate actual focused and full official package tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/document-evidence"
+          scratch="$RUNNER_TEMP/document-spm"
+          set +e
+          swift test --package-path packages/DocumentXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
+            --filter DocumentRecordsTests --xunit-output "$session/candidate-records.xml" 2>&1 | tee "$session/candidate-records.log"
+          focused=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$focused" > "$session/candidate-records.exit"
+          # Only reuse a completed actual focused build; build the official graph anew
+          # if it failed. Never call stale binaries a test success.
+          again=()
+          if [ "$focused" = 0 ] && [ -s "$session/candidate-records.xml" ]; then again=(--skip-build); fi
+          set +e
+          swift test --package-path packages/DocumentXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 "${again[@]}" --parallel --num-workers 1 \
+            --xunit-output "$session/candidate-all.xml" 2>&1 | tee "$session/candidate-all.log"
+          whole=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$whole" > "$session/candidate-all.exit"
+          # Keep true outcomes, even if compile/runner failed, for paired diagnosis.
+      - name: Restore only exact current stock production; retain identical published parity test
+        working-directory: app
+        run: |
+          set -euo pipefail
+          src=packages/DocumentXPC/Sources/DocumentRecords
+          git restore --source="$BASE_SHA" --worktree -- "$src/DocumentAttributedText.swift" "$src/DocumentMarkdownText.swift" "$src/DocumentTextPolicy.swift"
+          python3 - <<'PY'
+          import json,os,subprocess
+          def git(*a): return subprocess.check_output(['git',*a],text=True).strip()
+          old=json.loads(os.environ['BASE_EXPECTED_BLOBS']);new=json.loads(os.environ['CANDIDATE_EXPECTED_BLOBS'])
+          test='packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentMarkdownTextTests.swift'
+          assert git('diff','--name-only',os.environ['BASE_SHA']).splitlines()==[test]
+          for path,digest in old.items(): assert git('hash-object',path)==(new[path] if path==test else digest),path
+          for path,digest in json.loads(os.environ['UNCHANGED_EXPECTED_BLOBS']).items(): assert git('hash-object',path)==digest,path
+          print('Exact current stock production with the same published parity test.')
+          PY
+      - name: Run baseline actual focused and full official package tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/document-evidence"
+          scratch="$RUNNER_TEMP/document-spm"
+          set +e
+          swift test --package-path packages/DocumentXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
+            --filter DocumentRecordsTests --xunit-output "$session/baseline-records.xml" 2>&1 | tee "$session/baseline-records.log"
+          focused=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$focused" > "$session/baseline-records.exit"
+          # Only reuse a completed actual focused build; build the official graph anew
+          # if it failed. Never call stale binaries a test success.
+          again=()
+          if [ "$focused" = 0 ] && [ -s "$session/baseline-records.xml" ]; then again=(--skip-build); fi
+          set +e
+          swift test --package-path packages/DocumentXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 "${again[@]}" --parallel --num-workers 1 \
+            --xunit-output "$session/baseline-all.xml" 2>&1 | tee "$session/baseline-all.log"
+          whole=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$whole" > "$session/baseline-all.exit"
+          # Keep true outcomes, even if compile/runner failed, for paired diagnosis.
+      - name: Restore exact indexed candidate and prove no source or dependency drift
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git restore --worktree -- packages/DocumentXPC/Sources/DocumentRecords
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --check
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          python3 - <<'PY'
+          import os,json,subprocess
+          def git(*a): return subprocess.check_output(['git',*a],text=True).strip()
+          new=json.loads(os.environ['CANDIDATE_EXPECTED_BLOBS'])
+          assert set(git('diff','--cached','--name-only').splitlines())==set(new)
+          for path,digest in new.items(): assert git('rev-parse',':'+path)==git('hash-object',path)==digest,path
+          for path,digest in json.loads(os.environ['UNCHANGED_EXPECTED_BLOBS']).items(): assert git('rev-parse',':'+path)==git('hash-object',path)==digest,path
+          PY
+      - name: Compare actual full paired outcomes, poison and lockdown checks; preserve failures
+        working-directory: app
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/document-evidence"
+          set +e
+          python3 - <<'PY' | tee "$session/paired-result.log"
+          import difflib,os,re,sys,xml.etree.ElementTree as ET
+          from pathlib import Path
+          e=Path(os.environ['RUNNER_TEMP'])/'document-evidence'
+          records=set((e/'expected-record-tests.txt').read_text().splitlines())
+          poison=set((e/'expected-poison-tests.txt').read_text().splitlines())
+          required={'testTheProgramsRunLockedDownWithLimits','testSVGFaviconsAndSizedVectorsRenderThroughTheHelper','testAdam7IconReconstructsFilteredPassesAndPackedPaletteRows'}
+          assert len(records)==43 and len(poison)==16
+          def method(name): return re.split(r'[./]',name)[-1]
+          def read(phase,scope):
+              rc=int((e/f'{phase}-{scope}.exit').read_text())
+              path=e/f'{phase}-{scope}.xml'
+              if not path.is_file() or path.stat().st_size==0:
+                  print(phase,scope,'MISSING actual XCTest XML; exit',rc)
+                  return None,False
+              try: cases=list(ET.parse(path).iter('testcase'))
+              except ET.ParseError as exc:
+                  print(phase,scope,'INVALID XCTest XML',exc,'exit',rc)
+                  return None,False
+              outcomes={};unique=True
+              for case in cases:
+                  key=(case.attrib.get('classname',''),case.attrib['name'])
+                  if key in outcomes: unique=False
+                  outcomes[key]=next((t for t in ('failure','error','skipped') if case.find(t) is not None),'pass')
+              failures=[k for k,v in outcomes.items() if v in ('failure','error')]
+              skips=[k for k,v in outcomes.items() if v=='skipped']
+              passes=sum(v=='pass' for v in outcomes.values())
+              names={method(k[1]) for k in outcomes}
+              needed=records if scope=='records' else records|poison|required
+              missing=needed-names;nonpass=[k for k,v in outcomes.items() if v!='pass' and method(k[1]) in needed]
+              print(phase,scope,'pass',passes,'total',len(cases),'fail/error',len(failures),'skip',len(skips),'exit',rc)
+              print('fail/error cases',failures,'skip cases',skips,'missing required',sorted(missing),'required nonpass',nonpass,'unique',unique)
+              exact=(names==records and len(cases)==len(records)) if scope=='records' else len(cases)>len(needed)
+              ok=bool(cases) and unique and exact and not missing and not nonpass and not failures and not skips and rc==0
+              return outcomes,ok
+          results={};valid=True
+          for phase in ('candidate','baseline'):
+              for scope in ('records','all'):
+                  outcomes,ok=read(phase,scope);results[(phase,scope)]=outcomes;valid &= ok
+          for scope in ('records','all'):
+              c,b=results[('candidate',scope)],results[('baseline',scope)]
+              same=c is not None and b is not None and c==b
+              print(scope,'identical complete test name/outcome maps:',same)
+              if not same and c is not None and b is not None:
+                  print('candidate-only',sorted(c.keys()-b.keys()),'baseline-only',sorted(b.keys()-c.keys()))
+                  print('differing',[(k,b[k],c[k]) for k in sorted(c.keys()&b.keys()) if c[k]!=b[k]])
+              valid &= same
+          for name in ('deps','swift-size'):
+              c=e/f'candidate-lint-{name}';b=e/f'stock-lint-{name}'
+              cr=int(c.with_suffix('.exit').read_text());br=int(b.with_suffix('.exit').read_text())
+              print('Actual complete-source lint',name,'stock',br,'candidate',cr)
+              diff='\n'.join(difflib.unified_diff(b.with_suffix('.log').read_text().splitlines(),c.with_suffix('.log').read_text().splitlines(),fromfile='stock',tofile='candidate'))
+              (e/f'paired-lint-{name}.diff').write_text(diff+'\n');print(diff)
+              valid &= cr==br==0
+          if not valid:
+              print('BLOCKED: Actual complete paired native checks or lints were not all green; inspect recorded outcomes. Do not claim all-green.')
+          else:
+              print('SUCCESS: current official full manifest, same published parity test both versions, exact paired outcomes and native helper/poison checks; both lints pass.')
+          sys.exit(0 if valid else 1)
+          PY
+          rc=${PIPESTATUS[0]}
+          set -e
+          cat "$session/paired-result.log" >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Upload evidence from actual commands
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: document-records-pr4037-current-linux-evidence
+          path: ${{ runner.temp }}/document-evidence/
+          if-no-files-found: warn
+          retention-days: 7
