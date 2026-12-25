@@ -1,0 +1,332 @@
+# Fork-only native verification of the released application-support startup crash (launch #3884).
+name: Launch 3884 real Linux startup path verification
+on:
+  push:
+    branches: [dot-start-support-native-ci]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-host:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-start-support-native-ci' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      APP_SHA: d620541db7b3fb755039e6294b9dc10bb6c4fd66
+      # Official public iOS fallback, immutable revision, not the private app gitlink.
+      IOS_SHA: d97259c9d03100d284a1a1fe1da3428795872cfc
+      RUSTUP_TOOLCHAIN: '1.100.0'
+      CARGO_BUILD_JOBS: '3'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      LANGUAGE: en
+    steps:
+      - name: Record actual native runner
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          { date -u; uname -a; cat /etc/os-release; df -h; free -h; nproc; } | tee evidence/machine.log
+          printf 'TELEGRAM_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.APP_SHA }}
+          path: app
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 1
+      - name: Require immutable official public source and host linker prerequisite
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          { git rev-parse HEAD; git show -s --format=%s HEAD; git ls-tree HEAD packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tg_owt submodules/tgcalls submodules/tlottie submodules/telegram-ios; } | tee ../evidence/app-pins.log
+          for f in packages/TelegramHost/build.py packages/TelegramHost/Package.swift packages/TelegramHost/Sources/TelegramDesktop/main.swift packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift; do
+            printf '%s %s\n' "$(git hash-object "$f")" "$f"
+          done | tee ../evidence/source-blobs.log
+          git diff --exit-code --ignore-submodules=all
+          test "$(git rev-parse HEAD:packages/Loom)" = 905d747540d8f0f0550330a4242be35c839dbdd6
+          python3 - <<'PY' | tee ../evidence/preflight.log
+          from pathlib import Path
+          import sys
+          host = Path('packages/TelegramHost/build.py').read_text()
+          # Official #3867 fixed lld dropping Swift metadata. Do not retry a known
+          # broken native build or apply a competing patch/unsafe linker bypass.
+          if '-use-ld=lld' in host and 'nostart-stop-gc' not in host:
+              print('BLOCKED: public host still lacks the official linker correction tracked by #3867')
+              sys.exit(1)
+          print('Host linker prerequisite present (or stock no longer uses lld).')
+          print('Actual staged Linux manifest validation follows.')
+          PY
+      - name: Install native dependencies (official calls + Loom desktop CI)
+        run: |
+          set -euo pipefail
+          # Hosted Ubuntu runner only: these preinstalled SDKs are not used by Telegram.
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h | tee evidence/disk-after-unused-sdk-cleanup.log
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev \
+            libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev \
+            libfontconfig-dev libfreetype6-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            mesa-vulkan-drivers fonts-dejavu-core fonts-noto-color-emoji dbus-x11 xauth xvfb libsecret-1-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+          df -h | tee evidence/disk-after-deps.log
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
+        with:
+          swift-version: '6.4.4'
+      - name: Initialize and verify actual pinned native source graph
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          paths=(packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tg_owt submodules/tgcalls submodules/tlottie)
+          git submodule update --init -- "${paths[@]}"
+          for p in "${paths[@]}"; do
+            pin=$(git rev-parse HEAD:"$p")
+            test "$(git -C "$p" rev-parse HEAD)" = "$pin"
+            printf '%s %s\n' "$p" "$pin" | tee -a ../evidence/pins.log
+          done
+          # Official README: the app's private iOS gitlink is inaccessible in a
+          # public checkout. Use the specified immutable public fallback only.
+          printf 'app private iOS gitlink %s\n' "$(git rev-parse HEAD:submodules/telegram-ios)" | tee -a ../evidence/pins.log
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin --no-checkout https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$IOS_SHA"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_SHA"
+          printf 'official public iOS fallback %s\n' "$IOS_SHA" | tee -a ../evidence/pins.log
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          for p in third-party/mtproto-engine third-party/td/td; do
+            pin=$(git -C submodules/telegram-ios rev-parse HEAD:"$p")
+            test "$(git -C submodules/telegram-ios/"$p" rev-parse HEAD)" = "$pin"
+            printf 'submodules/telegram-ios/%s %s\n' "$p" "$pin" | tee -a ../evidence/pins.log
+          done
+          python3 - <<'PY' | tee -a ../evidence/pins.log
+          import re, pathlib
+          p = pathlib.Path('packages/Loom/Devkit/gpui')
+          pins = set(re.findall(r'git\s*=\s*"https://github.com/TelegramMessenger/gpui"\s*,\s*rev\s*=\s*"([0-9a-f]{40})"',(p/'Cargo.toml').read_text()))
+          assert len(pins)==1,pins
+          pin=pins.pop()
+          assert '#'+pin in (p/'Cargo.lock').read_text(), 'Cargo.lock must record the same GPUI revision'
+          print('GPUI exact locked revision',pin)
+          PY
+          grep -Fx 'channel = "1.100.0"' packages/Loom/Devkit/gpui/rust-toolchain.toml
+          { swift --version; rustc -Vv; cargo --version; ld.lld-18 --version; } | tee ../evidence/toolchain.log
+          grep -F 'Swift version 6.4.4' ../evidence/toolchain.log
+          grep -F 'x86_64' ../evidence/toolchain.log
+          df -h | tee ../evidence/disk-after-source.log
+      - name: Stage actual TelegramEngine (no stand-ins)
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" 2>&1 | tee ../evidence/stage.log
+          test -s "$TELEGRAM_ENGINE/Package.swift"
+          # Official engine README explicitly allows removing this downloaded Lean toolchain
+          # after a successful stage. It is in this disposable job's staging area only.
+          if [ -d "$TELEGRAM_ENGINE/cache/lean-4.36.0" ]; then rm -rf "$TELEGRAM_ENGINE/cache/lean-4.36.0"; fi
+          df -h | tee ../evidence/disk-after-stage.log
+      - name: Require actual staged Linux TelegramHost and TelegramTests graph
+        working-directory: app
+        run: |
+          set -euo pipefail
+          for p in FeatureScreensUI AppWiring TelegramHost; do
+            swift package --package-path "packages/$p" --manifest-cache none dump-package > "../evidence/$p.json"
+          done
+          python3 - <<'PY' | tee -a ../evidence/preflight.log
+          import json, pathlib
+          evidence = pathlib.Path('../evidence')
+          host = json.loads((evidence/'TelegramHost.json').read_text())
+          fs = json.loads((evidence/'FeatureScreensUI.json').read_text())
+          wiring = json.loads((evidence/'AppWiring.json').read_text())
+          products = {p['name'] for p in host['products']}
+          targets = {t['name']:t for t in host['targets']}
+          assert {'Telegram','TelegramStart'} <= products, products
+          assert {'TelegramStart','TelegramDesktop','TelegramTests'} <= set(targets),set(targets)
+          assert 'StartFolderTests.swift' not in targets['TelegramTests'].get('exclude',[])
+          assert 'FeatureScreensUI' in {p['name'] for p in fs['products']}
+          assert 'featurescreensui' in (json.dumps(wiring['dependencies'])+' '+json.dumps(host['dependencies'])).lower()
+          print('Actual native Telegram product, Start library and test target present; full FeatureScreensUI linked.')
+          PY
+          git grep -n -E 'TelegramStart\.home|StartFolder\.home' -- '*.swift' | tee ../evidence/home-callers-stock.log
+      - name: Record actual stock dependency and Swift-size lints
+        working-directory: app
+        run: |
+          set -euo pipefail
+          for name in deps swift-size; do
+            set +e
+            python3 -B "tools/lint-$name" --ci 2>&1 | tee "../evidence/stock-lint-$name.log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            printf '%s\n' "$rc" > "../evidence/stock-lint-$name.exit"
+          done
+      - name: Apply exact reviewed four-file startup fix
+        working-directory: app
+        env:
+          FIX_PATCH_B64: 'LS0tIGEvcGFja2FnZXMvVGVsZWdyYW1Ib3N0L1NvdXJjZXMvVGVsZWdyYW1TdGFydC9TdGFydEFjY291bnRzLnN3aWZ0CisrKyBiL3BhY2thZ2VzL1RlbGVncmFtSG9zdC9Tb3VyY2VzL1RlbGVncmFtU3RhcnQvU3RhcnRBY2NvdW50cy5zd2lmdApAQCAtMTUsNyArMTUsMTMgQEAKIAogZmluYWwgY2xhc3MgU3RhcnRGb2xkZXIgewogICAgIHN0YXRpYyBsZXQgbmFtZSA9IEJ1bmRsZS5tYWluLm9iamVjdChmb3JJbmZvRGljdGlvbmFyeUtleTogIkRhdGFGb2xkZXIiKSBhcz8gU3RyaW5nCi0gICAgc3RhdGljIGxldCBob21lID0gRmlsZU1hbmFnZXIuZGVmYXVsdC51cmxzKGZvcjogLmFwcGxpY2F0aW9uU3VwcG9ydERpcmVjdG9yeSwgaW46IC51c2VyRG9tYWluTWFzaylbMF0uYXBwZW5kaW5nUGF0aENvbXBvbmVudChuYW1lID8/ICJUZWxlZ3JhbSBEZXNrdG9wIExvb20iKQorICAgIHN0YXRpYyBsZXQgaG9tZSA9IGRlZmF1bHRIb21lKGluOiBGaWxlTWFuYWdlci5kZWZhdWx0LnVybHMoZm9yOiAuYXBwbGljYXRpb25TdXBwb3J0RGlyZWN0b3J5LCBpbjogLnVzZXJEb21haW5NYXNrKSwgbmFtZTogbmFtZSkKKyAgICBzdHJ1Y3QgTWlzc2luZ0hvbWU6IEVycm9yLCBDdXN0b21TdHJpbmdDb252ZXJ0aWJsZSB7IGxldCBkZXNjcmlwdGlvbiA9ICJObyBhcHBsaWNhdGlvbiBzdXBwb3J0IGRpcmVjdG9yeTsgc3BlY2lmeSAtLXJvb3QgPGZvbGRlcj4uIiB9CisgICAgc3RhdGljIGZ1bmMgZGVmYXVsdEhvbWUoaW4gZGlyZWN0b3JpZXM6IFtVUkxdLCBuYW1lOiBTdHJpbmc/KSAtPiBVUkw/IHsgZGlyZWN0b3JpZXMuZmlyc3Q/LmFwcGVuZGluZ1BhdGhDb21wb25lbnQobmFtZSA/PyAiVGVsZWdyYW0gRGVza3RvcCBMb29tIikgfQorICAgIHN0YXRpYyBmdW5jIHJlcXVpcmVIb21lKF8gaG9tZTogVVJMPykgdGhyb3dzIC0+IFVSTCB7CisgICAgICAgIGd1YXJkIGxldCBob21lIGVsc2UgeyB0aHJvdyBNaXNzaW5nSG9tZSgpIH0KKyAgICAgICAgcmV0dXJuIGhvbWUKKyAgICB9CiAgICAgcHJpdmF0ZSBzdGF0aWMgbGV0IG93biA9ICJ0ZWxlZ3JhbS5mb2xkZXIiLCBrZXB0OiBTZXQ8U3RyaW5nPiA9IFtvd24sICJsb2NrIiwgImxpbmtzLnNvY2tldCJdCiAKICAgICBsZXQgdXJsOiBVUkwsIGtleTogQXBwRW5jcnlwdGlvblBhcmFtZXRlcnMsIGVuY3J5cHRpb246IFZhbHVlQm94RW5jcnlwdGlvblBhcmFtZXRlcnM/CkBAIC00OSw3ICs1NSw3IEBACiAKICAgICBzdGF0aWMgZnVuYyBpc093bihfIGZvbGRlcjogVVJMKSAtPiBCb29sIHsgaXNIb21lKGZvbGRlcikgfHwgUGxhdGZvcm1GaWxlcy5raW5kKGZvbGRlci5hcHBlbmRpbmdQYXRoQ29tcG9uZW50KG93bikpID09IC5maWxlIH0KIAotICAgIHByaXZhdGUgc3RhdGljIGZ1bmMgaXNIb21lKF8gZm9sZGVyOiBVUkwpIC0+IEJvb2wgeyBmb2xkZXIuc3RhbmRhcmRpemVkRmlsZVVSTC5wYXRoID09IGhvbWUuc3RhbmRhcmRpemVkRmlsZVVSTC5wYXRoIH0KKyAgICBzdGF0aWMgZnVuYyBpc0hvbWUoXyBmb2xkZXI6IFVSTCwgaG9tZTogVVJMPyA9IFN0YXJ0Rm9sZGVyLmhvbWUpIC0+IEJvb2wgeyBmb2xkZXIuc3RhbmRhcmRpemVkRmlsZVVSTC5wYXRoID09IGhvbWU/LnN0YW5kYXJkaXplZEZpbGVVUkwucGF0aCB9CiAKICAgICB2YXIgcmVsYXVuY2hlczogQm9vbCB7IFNlbGYuaXNIb21lKHVybCkgfQogCi0tLSBhL3BhY2thZ2VzL1RlbGVncmFtSG9zdC9Tb3VyY2VzL1RlbGVncmFtU3RhcnQvVGVsZWdyYW1TdGFydC5zd2lmdAorKysgYi9wYWNrYWdlcy9UZWxlZ3JhbUhvc3QvU291cmNlcy9UZWxlZ3JhbVN0YXJ0L1RlbGVncmFtU3RhcnQuc3dpZnQKQEAgLTIxLDcgKzIxLDcgQEAKICAgICBwcml2YXRlIHZhciBsb2NrOiBTdGFydExvY2s/CiAgICAgcHJpdmF0ZSB2YXIgd2FpdGluZzogWyhTdGFydEFwcCkgLT4gVm9pZF0gPSBbXQogCi0gICAgcHVibGljIHN0YXRpYyB2YXIgaG9tZTogVVJMIHsgU3RhcnRGb2xkZXIuaG9tZSB9CisgICAgcHVibGljIHN0YXRpYyB2YXIgaG9tZTogVVJMIHsgZ2V0IHRocm93cyB7IHRyeSBTdGFydEZvbGRlci5yZXF1aXJlSG9tZShTdGFydEZvbGRlci5ob21lKSB9IH0KICAgICBwdWJsaWMgc3RhdGljIHZhciBoYXNPd25Gb2xkZXI6IEJvb2wgeyBTdGFydEZvbGRlci5uYW1lICE9IG5pbCB9CiAKICAgICBzdGF0aWMgZnVuYyBpc0xpbmsoXyBhcmd1bWVudDogU3RyaW5nKSAtPiBCb29sIHsgYXJndW1lbnQubG93ZXJjYXNlZCgpLmhhc1ByZWZpeCgidGc6IikgfQotLS0gYS9wYWNrYWdlcy9UZWxlZ3JhbUhvc3QvU291cmNlcy9UZWxlZ3JhbURlc2t0b3AvbWFpbi5zd2lmdAorKysgYi9wYWNrYWdlcy9UZWxlZ3JhbUhvc3QvU291cmNlcy9UZWxlZ3JhbURlc2t0b3AvbWFpbi5zd2lmdApAQCAtMzEsNyArMzEsNyBAQAogICAgIHJldHVybiBhcmd1bWVudHMuY291bnQgPCBjb3VudAogfQogCi1sZXQgZm9sZGVyID0gdGFrZSgiLS1yb290IikubWFwIHsgVVJMKGZpbGVVUkxXaXRoUGF0aDogJDApIH0gPz8gVGVsZWdyYW1TdGFydC5ob21lCitsZXQgcm9vdCA9IHRha2UoIi0tcm9vdCIpCiBsZXQgc2NyZWVuID0gdGFrZSgiLS1vcGVuIikKIGxldCBzYW1wbGUgPSB0YWtlKCItLXNhbXBsZSIpCiBsZXQgcGVlciA9IHRha2UoIi0tcGVlciIpLmZsYXRNYXAoSW50LmluaXQpCkBAIC00Myw2ICs0Myw3IEBACiBmdW5jIHJlcG9ydChfIG1lc3NhZ2U6IFN0cmluZykgeyBGaWxlSGFuZGxlLnN0YW5kYXJkRXJyb3Iud3JpdGUoRGF0YSgobWVzc2FnZSArICJcbiIpLnV0ZjgpKSB9CiAKIGRvIHsKKyAgICBsZXQgZm9sZGVyID0gdHJ5IHJvb3QubWFwIHsgVVJMKGZpbGVVUkxXaXRoUGF0aDogJDApIH0gPz8gVGVsZWdyYW1TdGFydC5ob21lCiAgICAgI2lmIG9zKG1hY09TKQogICAgIFBsYXRmb3JtLmluc3RhbGwoTWFjUGxhdGZvcm0oaW5wdXQ6IFdpbmRvd0lucHV0LnN0YXJ0KCkpKQogICAgIHdpbmRvd0J1dHRvbnMgPSBDR1BvaW50KHg6IDE5LCB5OiAxOSkKLS0tIC9kZXYvbnVsbAorKysgYi9wYWNrYWdlcy9UZWxlZ3JhbUhvc3QvVGVzdHMvVGVsZWdyYW1UZXN0cy9TdGFydEZvbGRlclRlc3RzLnN3aWZ0CkBAIC0wLDAgKzEsMjUgQEAKK2ltcG9ydCBGb3VuZGF0aW9uCitAdGVzdGFibGUgaW1wb3J0IFRlbGVncmFtU3RhcnQKK2ltcG9ydCBYQ1Rlc3QKKworZmluYWwgY2xhc3MgU3RhcnRGb2xkZXJUZXN0czogWENUZXN0Q2FzZSB7CisgICAgcHJpdmF0ZSBsZXQgZGlyZWN0b3J5ID0gRmlsZU1hbmFnZXIuZGVmYXVsdC50ZW1wb3JhcnlEaXJlY3RvcnkKKworICAgIGZ1bmMgdGVzdEFuVW5hdmFpbGFibGVEZWZhdWx0SG9tZVJlcG9ydHNUaGVNaXNzaW5nRm9sZGVyKCkgeworICAgICAgICBsZXQgaG9tZSA9IFN0YXJ0Rm9sZGVyLmRlZmF1bHRIb21lKGluOiBbXSwgbmFtZTogbmlsKQorICAgICAgICBYQ1RBc3NlcnROaWwoaG9tZSkKKyAgICAgICAgWENUQXNzZXJ0VGhyb3dzRXJyb3IodHJ5IFN0YXJ0Rm9sZGVyLnJlcXVpcmVIb21lKGhvbWUpKSB7CisgICAgICAgICAgICBYQ1RBc3NlcnRFcXVhbChTdHJpbmcoZGVzY3JpYmluZzogJDApLCAiTm8gYXBwbGljYXRpb24gc3VwcG9ydCBkaXJlY3Rvcnk7IHNwZWNpZnkgLS1yb290IDxmb2xkZXI+LiIpCisgICAgICAgIH0KKyAgICAgICAgWENUQXNzZXJ0RmFsc2UoU3RhcnRGb2xkZXIuaXNIb21lKGRpcmVjdG9yeSwgaG9tZTogaG9tZSkpCisgICAgfQorCisgICAgZnVuYyB0ZXN0VGhlRmlyc3RTdXBwb3J0RGlyZWN0b3J5S2VlcHNUaGVEZWZhdWx0T3JCdW5kbGVOYW1lKCkgdGhyb3dzIHsKKyAgICAgICAgbGV0IGZpcnN0ID0gZGlyZWN0b3J5LmFwcGVuZGluZ1BhdGhDb21wb25lbnQoImZpcnN0IiksIG90aGVyID0gZGlyZWN0b3J5LmFwcGVuZGluZ1BhdGhDb21wb25lbnQoIm90aGVyIikKKyAgICAgICAgbGV0IHN0YW5kYXJkID0gdHJ5IFN0YXJ0Rm9sZGVyLnJlcXVpcmVIb21lKFN0YXJ0Rm9sZGVyLmRlZmF1bHRIb21lKGluOiBbZmlyc3QsIG90aGVyXSwgbmFtZTogbmlsKSkKKyAgICAgICAgWENUQXNzZXJ0RXF1YWwoc3RhbmRhcmQsIGZpcnN0LmFwcGVuZGluZ1BhdGhDb21wb25lbnQoIlRlbGVncmFtIERlc2t0b3AgTG9vbSIpKQorICAgICAgICBYQ1RBc3NlcnRUcnVlKFN0YXJ0Rm9sZGVyLmlzSG9tZShzdGFuZGFyZCwgaG9tZTogc3RhbmRhcmQpKQorICAgICAgICBYQ1RBc3NlcnRGYWxzZShTdGFydEZvbGRlci5pc0hvbWUob3RoZXIsIGhvbWU6IHN0YW5kYXJkKSkKKyAgICAgICAgWENUQXNzZXJ0RXF1YWwoU3RhcnRGb2xkZXIuZGVmYXVsdEhvbWUoaW46IFtmaXJzdCwgb3RoZXJdLCBuYW1lOiAiVGVsZWdyYW0gVGVzdCIpLCBmaXJzdC5hcHBlbmRpbmdQYXRoQ29tcG9uZW50KCJUZWxlZ3JhbSBUZXN0IikpCisgICAgfQorfQo='
+          FIX_PATCH_SHA256: '69096c7044f0de2a7a5882d1a1ecc11e9bfdd5f2e06463542d392da402c8bcea'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = 905d747540d8f0f0550330a4242be35c839dbdd6
+          test "$(git hash-object packages/TelegramHost/Sources/TelegramDesktop/main.swift)" = "b57fad2355962c538501b2f7718dce05e0036d6b"
+          test "$(git hash-object packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift)" = "8c522244b38c8b896e6ab5f44443b07a6e780cac"
+          test "$(git hash-object packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift)" = "9c8a7637343c9e97ebb4c93475ab6f18cc56748a"
+          test ! -e packages/TelegramHost/Tests/TelegramTests/StartFolderTests.swift
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --exit-code
+          printf '%s' "$FIX_PATCH_B64" | base64 -d > ../evidence/start-support.patch
+          printf '%s  %s\n' "$FIX_PATCH_SHA256" ../evidence/start-support.patch | sha256sum -c -
+          git apply --check --index ../evidence/start-support.patch
+          git apply --index ../evidence/start-support.patch
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --check
+          cat > ../evidence/expected-paths.txt <<'EOF'
+          packages/TelegramHost/Sources/TelegramDesktop/main.swift
+          packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift
+          packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift
+          packages/TelegramHost/Tests/TelegramTests/StartFolderTests.swift
+          EOF
+          git diff --cached --name-only | LC_ALL=C sort | tee ../evidence/changed-paths.log
+          cmp ../evidence/expected-paths.txt ../evidence/changed-paths.log
+          test "$(git rev-parse :packages/TelegramHost/Sources/TelegramDesktop/main.swift)" = "ff3c15cd000f387d28f42f12278ae03959910793"
+          test "$(git hash-object packages/TelegramHost/Sources/TelegramDesktop/main.swift)" = "ff3c15cd000f387d28f42f12278ae03959910793"
+          test "$(git rev-parse :packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift)" = "ed510b58bbde5f2e46ec79a6493c326f9c477bc5"
+          test "$(git hash-object packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift)" = "ed510b58bbde5f2e46ec79a6493c326f9c477bc5"
+          test "$(git rev-parse :packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift)" = "7d5802f25f60c1f72653d3b8c7e1888a276f85b2"
+          test "$(git hash-object packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift)" = "7d5802f25f60c1f72653d3b8c7e1888a276f85b2"
+          test "$(git rev-parse :packages/TelegramHost/Tests/TelegramTests/StartFolderTests.swift)" = "845cf6598b702fa5d2c99fe549ffb53cd0e7fc9a"
+          test "$(git hash-object packages/TelegramHost/Tests/TelegramTests/StartFolderTests.swift)" = "845cf6598b702fa5d2c99fe549ffb53cd0e7fc9a"
+          git diff --cached --stat | tee ../evidence/patch-stat.log
+          git diff --cached --numstat | tee ../evidence/patch-numstat.log
+          git grep -n -E 'TelegramStart\.home|StartFolder\.home' -- '*.swift' | tee ../evidence/home-callers-candidate.log
+      - name: Record actual candidate dependency and Swift-size lints
+        working-directory: app
+        run: |
+          set -euo pipefail
+          for name in deps swift-size; do
+            set +e
+            python3 -B "tools/lint-$name" --ci 2>&1 | tee "../evidence/candidate-lint-$name.log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            printf '%s\n' "$rc" > "../evidence/candidate-lint-$name.exit"
+          done
+      - name: Preserve paired lint differences, without changing source ceilings
+        run: |
+          set -euo pipefail
+          for name in deps swift-size; do
+            a="evidence/stock-lint-$name"; b="evidence/candidate-lint-$name"
+            printf '%s: stock exit=%s candidate exit=%s\n' "$name" "$(cat "$a.exit")" "$(cat "$b.exit")" | tee -a evidence/lint-results.log
+            diff -u "$a.log" "$b.log" > "evidence/paired-lint-$name.diff" || test "$?" = 1
+            cat "evidence/paired-lint-$name.diff"
+          done
+          cat evidence/lint-results.log >> "$GITHUB_STEP_SUMMARY"
+      - name: Build genuine native Telegram and run its actual tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/telegram-runtime"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/telegram-runtime"
+          set +e
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' \
+            python3 -B packages/TelegramHost/build.py --engine "$TELEGRAM_ENGINE" --jobs 3 --test 2>&1 | tee ../evidence/host-build-test.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$rc" | tee ../evidence/host-build-test.exit
+          # Preserve the result for final verdict; still collect diagnostics from
+          # a real built app if available after unrelated test failure.
+          { df -h; du -sh "$TELEGRAM_ENGINE" packages/TelegramHost/.build packages/Loom/Devkit/gpui/target core-xprojects/calls/build core-xprojects/ffmpeg/build 2>/dev/null || true; } | tee ../evidence/disk-after-build.log
+          if [ "$rc" -ne 0 ]; then echo 'The actual host build/test command failed; this is NOT a passed candidate.'; fi
+      - name: Record actual executable diagnostics
+        if: always() && hashFiles('evidence/host-build-test.exit') != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          bin="$PWD/packages/TelegramHost/.build/debug/Telegram"
+          if [ ! -x "$bin" ]; then echo 'BLOCKED: official build produced no runnable Telegram' | tee ../evidence/native-executable.log; exit 0; fi
+          for f in "$bin" "$TELEGRAM_ENGINE/native/target/release/libclient_native.a" packages/Loom/Devkit/gpui/target/release/libloom_gpui.so core-xprojects/calls/build/x64/lib/libcall_engine.so; do
+            if [ -s "$f" ]; then sha256sum "$f"; else printf 'MISSING %s\n' "$f"; fi
+          done | tee ../evidence/native.sha256
+          export LD_LIBRARY_PATH="$PWD/packages/Loom/Devkit/gpui/target/release:$PWD/core-xprojects/calls/build/x64/lib:${LD_LIBRARY_PATH:-}"
+          ldd "$bin" | tee ../evidence/telegram-ldd.log || true
+      - name: Verify the two regression tests, real existing controls and full host exit
+        if: always() && hashFiles('evidence/host-build-test.exit') != ''
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee evidence/native-result.log
+          import pathlib,re,sys
+          p=pathlib.Path('evidence')
+          log=(p/'host-build-test.log').read_text(errors='replace')
+          rc=int((p/'host-build-test.exit').read_text().strip())
+          names=[
+              ('StartFolderTests','testAnUnavailableDefaultHomeReportsTheMissingFolder'),
+              ('StartFolderTests','testTheFirstSupportDirectoryKeepsTheDefaultOrBundleName'),
+              ('ScreensTests','testGeneralSettingsShowTheEnglishStringsAndEscapeKeepsThePage'),
+              ('ScreensTests','testASecondCopyStopsWithoutTouchingTheFolder'),
+          ]
+          outcomes=re.findall(r"Test Case '([^']+)' (passed|failed|skipped)\b",log)
+          print('Actual full host build.py --test exit:',rc)
+          print('Observed named XCTest result records:',len(outcomes),'(not a substitute for the full suite exit)')
+          for state in ('passed','failed','skipped'):
+              print(state,sum(1 for _,result in outcomes if result==state))
+          valid=True
+          for suite,name in names:
+              key=suite+'.'+name
+              matches=[result for test,result in outcomes if test==key or test.endswith('.'+key)]
+              passed=(matches==['passed'])
+              print(('PASS:' if passed else 'MISSING OR NONPASS:'),key,matches)
+              valid &= passed
+          if rc != 0:
+              print('BLOCKED: official native host build/test command failed; no full native pass claimed.')
+          if not valid:
+              print('BLOCKED: expected named native outcomes are incomplete or not passing.')
+          sys.exit(0 if rc==0 and valid else 1)
+          PY
+          cat evidence/native-result.log >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify source remains stock except expressly supplied startup fix
+        if: always() && hashFiles('evidence/patch-stat.log') != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --check
+          cat > ../evidence/expected-paths.txt <<'EOF'
+          packages/TelegramHost/Sources/TelegramDesktop/main.swift
+          packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift
+          packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift
+          packages/TelegramHost/Tests/TelegramTests/StartFolderTests.swift
+          EOF
+          git diff --cached --name-only | LC_ALL=C sort | tee ../evidence/changed-paths.log
+          cmp ../evidence/expected-paths.txt ../evidence/changed-paths.log
+          test "$(git rev-parse :packages/TelegramHost/Sources/TelegramDesktop/main.swift)" = "ff3c15cd000f387d28f42f12278ae03959910793"
+          test "$(git hash-object packages/TelegramHost/Sources/TelegramDesktop/main.swift)" = "ff3c15cd000f387d28f42f12278ae03959910793"
+          test "$(git rev-parse :packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift)" = "ed510b58bbde5f2e46ec79a6493c326f9c477bc5"
+          test "$(git hash-object packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift)" = "ed510b58bbde5f2e46ec79a6493c326f9c477bc5"
+          test "$(git rev-parse :packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift)" = "7d5802f25f60c1f72653d3b8c7e1888a276f85b2"
+          test "$(git hash-object packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift)" = "7d5802f25f60c1f72653d3b8c7e1888a276f85b2"
+          test "$(git rev-parse :packages/TelegramHost/Tests/TelegramTests/StartFolderTests.swift)" = "845cf6598b702fa5d2c99fe549ffb53cd0e7fc9a"
+          test "$(git hash-object packages/TelegramHost/Tests/TelegramTests/StartFolderTests.swift)" = "845cf6598b702fa5d2c99fe549ffb53cd0e7fc9a"
+          for p in packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tg_owt submodules/tgcalls submodules/tlottie; do
+            test "$(git -C "$p" rev-parse HEAD)" = "$(git rev-parse HEAD:"$p")"
+          done
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_SHA"
+          git submodule status | tee ../evidence/final-submodules.log
+      - name: Preserve actual lint failures in final job verdict
+        if: always() && hashFiles('evidence/candidate-lint-deps.exit') != '' && hashFiles('evidence/candidate-lint-swift-size.exit') != ''
+        run: |
+          set -euo pipefail
+          for name in deps swift-size; do
+            a=$(cat "evidence/stock-lint-$name.exit"); b=$(cat "evidence/candidate-lint-$name.exit")
+            echo "$name stock=$a candidate=$b"
+          done
+          test "$(cat evidence/candidate-lint-deps.exit)" = 0
+          test "$(cat evidence/candidate-lint-swift-size.exit)" = 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: launch3884-start-support-native
+          path: evidence/
+          if-no-files-found: error
