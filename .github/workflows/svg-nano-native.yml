@@ -21,10 +21,10 @@ jobs:
       run:
         shell: bash
     env:
-      CANDIDATE_SHA: ab77797ea36c38cba6c11f37cd1b3664e23dfbc6
-      BASE_SHA: de446d577a67b3433f987420153f12ebf0b97dea
-      LOOM_SHA: 7a1e98689ffacb55cad1cca0eea14e1a0fb39609
-      CANDIDATE_TREE: 0661d4cbf2299af04f2f80f34f08af3529c2ffbf
+      CANDIDATE_SHA: 6291a30519234e99dbaf036f433a97308ccb0633
+      BASE_SHA: 42fa87cd3da2c0a497593ddfacfbec43d5b8f98d
+      LOOM_SHA: 45d1dac83abd81d3ef7409077e5bbfe7e5316260
+      CANDIDATE_TREE: 6a6e5e39af355bc792fb032b714a2bfacdd9b9f6
       SWIFT_ARCHIVE_SHA256: d43c5cd756284117b617ffc7a2bfa262073c2777eb13c26ef5f2fc68b6e28ef6
       RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_BUILD_JOBS: '2'
@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TheStalin1/telegram-macos
-          ref: ab77797ea36c38cba6c11f37cd1b3664e23dfbc6
+          ref: 6291a30519234e99dbaf036f433a97308ccb0633
           persist-credentials: false
           fetch-depth: 16
           sparse-checkout-cone-mode: false
@@ -99,7 +99,7 @@ jobs:
           assert sorted(result.splitlines()) == expected, result
           PY
           sha256sum --check <<'HASHES'
-          20b98ab267c9c67295fd35612df20348a789c35849019b434279ab25c8a2ab20  packages/ImageDecodeXPC/Package.swift
+          26c1c9d1d108cf8fef6c0d360a538101a7551baf5b441e97afeac9f23f76f621  packages/ImageDecodeXPC/Package.swift
           be009cc67af5aeac9d1ff954e69175fb95029e7db9bcfc3e5b9791509296717a  packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift
           b977bce1243432e211d13b843b7adbc167be6f9a78021fc85667e3d10b386d21  packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
           b0a5bd544d4f1cf8b2ce1a920c0f4356651d8e22187d060b9d65553d0d002f10  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
