@@ -1,0 +1,282 @@
+name: SVG Nano native Windows verification
+# Fork CI only. Never include this workflow in the product PR.
+on:
+  push:
+    branches: [dot-svg-nano-windows-ci]
+    paths: [.github/workflows/svg-nano-windows.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: svg-nano-windows-pinned-check
+  cancel-in-progress: false
+
+jobs:
+  image-decode:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-svg-nano-windows-ci' && github.event.repository.private == false
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CANDIDATE_SHA: e28aa56e55e4e529c00507ba83d42803178b4b1b
+      BASE_SHA: 42fa87cd3da2c0a497593ddfacfbec43d5b8f98d
+      LOOM_SHA: 45d1dac83abd81d3ef7409077e5bbfe7e5316260
+      CANDIDATE_TREE: 4bd6d608be0a586bf5125deef144865a2c205041
+      RUSTUP_TOOLCHAIN: '1.100.0-x86_64-pc-windows-msvc'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_NET_RETRY: '2'
+    steps:
+      - name: Verify native Windows runner and deterministic Git checkout
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Windows
+          test "$RUNNER_ARCH" = X64
+          uname -a
+          # Runner-local Git configuration only. No OS security or container settings.
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          python - <<'PYWIN'
+          import platform, sys
+          assert sys.platform == "win32", sys.platform
+          assert platform.machine().lower() in {"amd64", "x86_64"}, platform.machine()
+          print(platform.platform())
+          PYWIN
+      - name: Checkout the immutable candidate and its base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: e28aa56e55e4e529c00507ba83d42803178b4b1b
+          persist-credentials: false
+          fetch-depth: 16
+          path: clean checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitmodules
+            /core-xprojects/loom-media/
+            /packages/BoundedInflate/
+            /packages/ImageDecodeXPC/
+            /packages/Loom
+            /packages/PlatformIsolation/
+            /packages/PlatformServices/
+            /packages/Strings/
+            /packages/Svg/
+            /packages/SwiftMath/
+            /Resources/data/builtin-wallpaper-svg
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257 # Official Windows parser workflow pin
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Verify the exact candidate and pinned Loom
+        working-directory: clean checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse "$BASE_SHA:packages/Loom")" = "$LOOM_SHA"
+          for try in 1 2 3 4; do
+            git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom && break
+            test "$try" -lt 4 || exit 1
+            sleep "$((try * 10))"
+          done
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git diff --check "$BASE_SHA" "$CANDIDATE_SHA"
+          git diff --stat "$BASE_SHA" "$CANDIDATE_SHA"
+          python - <<'PY'
+          import os, subprocess
+          expected = sorted([
+              "packages/ImageDecodeXPC/Package.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift",
+              "packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift",
+          ])
+          result = subprocess.check_output(["git", "diff", "--name-only", os.environ["BASE_SHA"], os.environ["CANDIDATE_SHA"]], text=True)
+          assert sorted(result.splitlines()) == expected, result
+          PY
+          sha256sum --check <<'HASHES'
+          03f1c8d3928310480b547833d320c6f5ade7aa2e0e074a39ac79d75e945b64de  packages/ImageDecodeXPC/Package.swift
+          be009cc67af5aeac9d1ff954e69175fb95029e7db9bcfc3e5b9791509296717a  packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift
+          b977bce1243432e211d13b843b7adbc167be6f9a78021fc85667e3d10b386d21  packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
+          9d33355e787991ced6c4a6ce172402f4bb18d8222090e1dbe2668cfe13e705f1  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          c021114dde2bd7de2105626fa804446842fdef696451d0c2ddf5a490f20a389e  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift
+          afe6e9c9308bbf52216a2de45c38f6928e1661f17477a2e3974c471ae024293a  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          c5040e34bba7011a003e590c080a5097347a24bbe19e88ee156816b6a20c99b9  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/AnimatedPictureProcessTests.swift
+          79c913410d7a0e511adf9decbca2b133dd83eaba1c39c4a7ea1ac3c6e01d2728  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/PictureSample.swift
+          6b56e5b5a31081d46a4b7c6d503c11235f37499486294c77753f8d25af0c520d  Resources/data/builtin-wallpaper-svg
+          HASHES
+      - name: Verify official Swift compiler and install pinned native Rust toolchain
+        working-directory: clean checkout
+        run: |
+          set -euo pipefail
+          # Same Swift action/version as upstream isolated-parsers-windows.yml.
+          swift --version | tee "$(cygpath -u "$RUNNER_TEMP")/svg-win-swift-version.log"
+          grep -F 'Swift version 6.4.4' "$(cygpath -u "$RUNNER_TEMP")/svg-win-swift-version.log"
+          grep -E 'x86_64[-]unknown[-]windows[-]msvc' "$(cygpath -u "$RUNNER_TEMP")/svg-win-swift-version.log"
+          grep -Fx 'channel = "1.100.0"' packages/Loom/Devkit/gpui/rust-toolchain.toml
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc --version --verbose
+          test "$(rustc --version --verbose | tr -d '\r' | sed -n 's/^host: //p')" = x86_64-pc-windows-msvc
+          cargo --version
+          test "$RUSTUP_TOOLCHAIN" = 1.100.0-x86_64-pc-windows-msvc
+      - name: Build genuine locked loom_media MSVC library
+        working-directory: clean checkout
+        run: |
+          set -euo pipefail
+          bash core-xprojects/loom-media/build.sh
+          test -s core-xprojects/loom-media/build/loom_media.lib
+          sha256sum core-xprojects/loom-media/build/loom_media.lib
+          scratch="$(cygpath -m "$RUNNER_TEMP")/svg-win-spm"
+          swift package --package-path packages/ImageDecodeXPC --scratch-path "$scratch" dump-package > "$(cygpath -u "$RUNNER_TEMP")/image-manifest.json"
+          python - <<'PY'
+          import json, os
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "image-manifest.json")) as f:
+              manifest = json.load(f)
+          targets = {t["name"]: t["type"] for t in manifest["targets"]}
+          helper = next(t for t in manifest["targets"] if t["name"] == "ImageDecodeService")
+          native_inflate = [d["product"] for d in helper["dependencies"] if "product" in d and d["product"][0] == "BoundedInflateNative"]
+          assert len(native_inflate) == 1 and native_inflate[0][-1] is None, native_inflate
+          assert targets.get("ImageDecodeService") == "executable", targets
+          assert targets.get("ImageDecodeProcessTests") == "test", targets
+          assert targets.get("ImageDecodeTIFF") == "regular", targets
+          assert targets.get("ImageDecodeTIFFTests") == "test", targets
+          print("Actual SwiftPM helper and test target present")
+          PY
+      - name: Run real confined Windows helper candidate, exact test suite
+        working-directory: clean checkout
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          scratch="$(cygpath -m "$RUNNER_TEMP")/svg-win-spm"
+          swift test --enable-swift-testing --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --jobs 2 --parallel --num-workers 1 \
+            --filter 'ImageDecodeProcessTests|AnimatedPictureProcessTests' --xunit-output "$(cygpath -m "$RUNNER_TEMP")/svg-candidate.xml" 2>&1 | tee "$(cygpath -u "$RUNNER_TEMP")/svg-candidate.log"
+          python - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          test_dir = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests")
+          expected_by_file = {
+            "ImageDecodeProcessTests.swift": {
+              'testPicturesComeThroughTheClient',
+              'testPicturesConvertToDisplayP3AndKeepTheDefaultBytes',
+              'testStickerOutlineUsesTheRequestedDisplayColorSpace',
+              'testAnUnknownColorSpaceProfileIsRefusedByTheHelper',
+              'testUnsupportedFormatsWithDisplayP3AreRefusedCleanly',
+              'testPicturesAreTurnedAndScaledAsAsked',
+              'testWindowsBitmapsThroughTheClient',
+              'testBitmapThumbnailRespectsPixelLimitsAndRowOrder',
+              'testBitmapBoundsAndFormatRestrictions',
+              'testBitmapLockdownPersistsInTheHelper',
+              'testEveryPageOfATIFFComesThroughTheClient',
+              'testAFaxWithUnequalResolutionGetsItsShape',
+              'testALargeTIFFIsScaledStripByStrip',
+              'testStickerOutlinesAreDrawn',
+              'testNanoSVGIsUprightAndUsesTheRequestedCanvas',
+              'testNanoSVGRejectsUntrustedTextAndUnsupportedOptionsWithoutLosingTheHelper',
+              'testRefusedAndDamagedPicturesAreNotRememberedAndTheHelperKeepsRunning',
+              'testPicturesDecodedTogetherKeepTheirOwnPixelsWithinOneHelper',
+              'testAKilledHelperIsReplacedAndThePictureArrives',
+            },
+            "AnimatedPictureProcessTests.swift": {
+              'testEveryFrameHasItsPixelsAndDelayInOrderBackwardsAndWithoutASession',
+              'testSessionsAreIndependentLimitedAndFreedWhenTheyEnd',
+              'testAnEndedSessionGivesItsMemoryBack',
+              'testAFilmThatCanNeverFitIsRefusedAndNotBusyForEver',
+              'testFramesAreConvertedToDisplayP3',
+              'testAFilmTooLargeToConvertIsRefusedAndStaysOpenWithoutTheMemoryForOpening',
+              'testOnlyOpeningAFilmNeedsTheMemoryForOpening',
+              'testOpenGIFsGiveTheMemoryForOpeningBack',
+              'testFilmsWaitingForMemoryDontBlockEachOther',
+              'testLongFilmsArePlayedAndFilmsOverTheLimitsAreRefused',
+              'testAWebPWithOneFrameIsShownLikeAnyOther',
+              'testCutAndDamagedFilmsNeverBecomeAStillPicture',
+              'testACancelledRequestAndAKilledHelperDontLoseTheFilm',
+              'testIdleWebPSessionsMakeRoom',
+            },
+          }
+          assert {p.name for p in test_dir.glob("*.swift")} == {*expected_by_file, "PictureSample.swift"}
+          expected = set().union(*expected_by_file.values())
+          assert len(expected_by_file["ImageDecodeProcessTests.swift"]) == 19
+          assert len(expected_by_file["AnimatedPictureProcessTests.swift"]) == 14
+          assert len(expected) == 33
+          for file, names in expected_by_file.items():
+              observed = re.findall(r"^\s*func (test\w+)\(", (test_dir / file).read_text(), re.M)
+              assert len(observed) == len(names) and set(observed) == names, (file, observed)
+          root = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "svg-candidate.xml")
+          cases = list(root.iter("testcase"))
+          names = [re.split(r"[./]", case.attrib["name"])[-1] for case in cases]
+          assert len(names) == len(expected) and set(names) == expected, names
+          assert all(case.find("failure") is None and case.find("error") is None and case.find("skipped") is None for case in cases)
+          print(f"CANDIDATE: {len(cases)}/{len(expected)} actual ImageDecode process tests passed (including animated GIF/WebP) (none skipped)")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"### Candidate: {len(cases)}/{len(expected)} actual ImageDecode process tests passed (including animated GIF/WebP) (none skipped)\n\n")
+          PY
+      - name: Rebuild exact old production with the same regression source
+        working-directory: clean checkout
+        run: |
+          set -euo pipefail
+          # Keep only the candidate's test file for the old-vs-new regression.
+          # Rebuild the same scratch dir, reusing unchanged real dependencies.
+          tests=packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          git restore --source="$BASE_SHA" --worktree -- \
+            packages/ImageDecodeXPC/Package.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift
+          test "$(git diff --name-only "$BASE_SHA")" = "$tests"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          grep -F 'case .svg, .svgNano, .svgPrepared, .svgSlots: return nil' packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          echo "afe6e9c9308bbf52216a2de45c38f6928e1661f17477a2e3974c471ae024293a  $tests" | sha256sum --check
+          scratch="$(cygpath -m "$RUNNER_TEMP")/svg-win-spm"
+          swift test --enable-swift-testing --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --jobs 2 --parallel --num-workers 1 \
+            --filter ImageDecodeProcessTests.testPicturesComeThroughTheClient --xunit-output "$(cygpath -m "$RUNNER_TEMP")/svg-baseline-control.xml" 2>&1 | tee "$(cygpath -u "$RUNNER_TEMP")/svg-baseline-control.log"
+          # First the old helper must pass an existing positive control. A build or
+          # sandbox failure is not an accepted baseline regression.
+          if swift test --skip-build --enable-swift-testing --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --jobs 2 --parallel --num-workers 1 \
+            --filter ImageDecodeProcessTests.testNanoSVGIsUprightAndUsesTheRequestedCanvas --xunit-output "$(cygpath -m "$RUNNER_TEMP")/svg-baseline-regression.xml" 2>&1 | tee "$(cygpath -u "$RUNNER_TEMP")/svg-baseline-regression.log"; then
+            echo "Baseline unexpectedly rendered SVG Nano; regression not reproduced" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 1
+          fi
+          python - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          directory = Path(os.environ["RUNNER_TEMP"])
+          def case(file, expected):
+              cases = list(ET.parse(directory / file).iter("testcase"))
+              assert len(cases) == 1, cases
+              result = cases[0]
+              assert re.split(r"[./]", result.attrib["name"])[-1] == expected, result.attrib
+              assert result.find("skipped") is None and result.find("error") is None
+              return result
+          control = case("svg-baseline-control.xml", "testPicturesComeThroughTheClient")
+          assert control.find("failure") is None
+          regression = case("svg-baseline-regression.xml", "testNanoSVGIsUprightAndUsesTheRequestedCanvas")
+          failures = regression.findall("failure")
+          assert len(failures) == 1
+          detail = ET.tostring(failures[0], encoding="unicode")
+          log = (directory / "svg-baseline-regression.log").read_text(encoding="utf-8", errors="replace")
+          assert "XCTUnwrap" in detail or "XCTUnwrap" in log, (detail, log)
+          test_source = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift").read_text()
+          match_offset = test_source.index("let result = try XCTUnwrap(decode(client, data, options).result)", test_source.index("func testNanoSVGIsUprightAndUsesTheRequestedCanvas"))
+          expected_line = test_source.count("\n", 0, match_offset) + 1
+          location = re.compile(r"ImageDecodeProcessTests\.swift(?::" + str(expected_line) + r"(?::|\b)|\(" + str(expected_line) + r"\))")
+          assert any(location.search(line) and "XCTUnwrap" in line for line in log.splitlines()), log
+          assert "non-nil" in detail or "non-nil" in log, (detail, log)
+          print("BASELINE: existing picture control passed and SVG Nano failed at XCTUnwrap as expected")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("### Baseline: existing confined picture control passed; SVG Nano regression failed at XCTUnwrap (expected)\n\n")
+              f.write("Windows native isolated helper only. No Mac test or signed app result is claimed.\n")
+          PY
