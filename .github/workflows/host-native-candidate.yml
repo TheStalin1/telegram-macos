@@ -1,0 +1,275 @@
+# Fork-only native test-only verification on the immutable synchronized owner implementation.
+name: Launch 3284 real Linux host flow tests
+on:
+  push:
+    branches: [dot-launch3284-host-native-ci]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-host:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-launch3284-host-native-ci' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      APP_SHA: e43024006ab1061edae1c2da61fc48ef8bc21662
+      # Official public iOS fallback, immutable revision, not the private app gitlink.
+      IOS_SHA: d97259c9d03100d284a1a1fe1da3428795872cfc
+      RUSTUP_TOOLCHAIN: '1.96.1'
+      CARGO_BUILD_JOBS: '3'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      LANGUAGE: en
+    steps:
+      - name: Record actual native runner
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          { date -u; uname -a; cat /etc/os-release; df -h; free -h; nproc; } | tee evidence/machine.log
+          printf 'TELEGRAM_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.APP_SHA }}
+          path: app
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 1
+      - name: Require immutable official public source and host linker prerequisite
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          { git rev-parse HEAD; git show -s --format=%s HEAD; git ls-tree HEAD packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tg_owt submodules/tgcalls submodules/tlottie submodules/telegram-ios; } | tee ../evidence/app-pins.log
+          for f in packages/TelegramHost/build.py packages/TelegramHost/Package.swift packages/FeatureScreensUI/Package.swift packages/AppWiring/Package.swift packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift; do
+            printf '%s %s\n' "$(git hash-object "$f")" "$f"
+          done | tee ../evidence/source-blobs.log
+          git diff --exit-code --ignore-submodules=all
+          python3 - <<'PY' | tee ../evidence/preflight.log
+          from pathlib import Path
+          import sys
+          host = Path('packages/TelegramHost/build.py').read_text()
+          # Official #3867 fixed lld dropping Swift metadata. Do not retry a known
+          # broken native build or apply a competing patch/unsafe linker bypass.
+          if '-use-ld=lld' in host and 'nostart-stop-gc' not in host:
+              print('BLOCKED: public host still lacks the official linker correction tracked by #3867')
+              sys.exit(1)
+          print('Host linker prerequisite present (or stock no longer uses lld).')
+          graphs = Path('packages/AppWiring/Package.swift').read_text() + Path('packages/TelegramHost/Package.swift').read_text()
+          if 'FeatureScreensUI' not in graphs:
+              print('BLOCKED: public AppWiring and TelegramHost still lack FeatureScreensUI linkage')
+              sys.exit(1)
+          print('Raw source references FeatureScreensUI; actual staged Linux manifest validation follows.')
+          PY
+      - name: Install native dependencies (official calls + Loom desktop CI)
+        run: |
+          set -euo pipefail
+          # Hosted Ubuntu runner only: these preinstalled SDKs are not used by Telegram.
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h | tee evidence/disk-after-unused-sdk-cleanup.log
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev \
+            libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev \
+            libfontconfig-dev libfreetype6-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            mesa-vulkan-drivers fonts-dejavu-core fonts-noto-color-emoji dbus-x11 xauth xvfb libsecret-1-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+          df -h | tee evidence/disk-after-deps.log
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
+        with:
+          swift-version: '6.4.4'
+      - name: Initialize and verify actual pinned native source graph
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          paths=(packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tg_owt submodules/tgcalls submodules/tlottie)
+          git submodule update --init -- "${paths[@]}"
+          for p in "${paths[@]}"; do
+            pin=$(git rev-parse HEAD:"$p")
+            test "$(git -C "$p" rev-parse HEAD)" = "$pin"
+            printf '%s %s\n' "$p" "$pin" | tee -a ../evidence/pins.log
+          done
+          # Official README: the app's private iOS gitlink is inaccessible in a
+          # public checkout. Use the specified immutable public fallback only.
+          printf 'app private iOS gitlink %s\n' "$(git rev-parse HEAD:submodules/telegram-ios)" | tee -a ../evidence/pins.log
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin --no-checkout https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$IOS_SHA"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_SHA"
+          printf 'official public iOS fallback %s\n' "$IOS_SHA" | tee -a ../evidence/pins.log
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          for p in third-party/mtproto-engine third-party/td/td; do
+            pin=$(git -C submodules/telegram-ios rev-parse HEAD:"$p")
+            test "$(git -C submodules/telegram-ios/"$p" rev-parse HEAD)" = "$pin"
+            printf 'submodules/telegram-ios/%s %s\n' "$p" "$pin" | tee -a ../evidence/pins.log
+          done
+          python3 - <<'PY' | tee -a ../evidence/pins.log
+          import re, pathlib
+          p = pathlib.Path('packages/Loom/Devkit/gpui')
+          pins = set(re.findall(r'git\s*=\s*"https://github.com/TelegramMessenger/gpui"\s*,\s*rev\s*=\s*"([0-9a-f]{40})"',(p/'Cargo.toml').read_text()))
+          assert len(pins)==1,pins
+          pin=pins.pop()
+          assert '#'+pin in (p/'Cargo.lock').read_text(), 'Cargo.lock must record the same GPUI revision'
+          print('GPUI exact locked revision',pin)
+          PY
+          { swift --version; rustc -Vv; cargo --version; lld-18 --version; } | tee ../evidence/toolchain.log
+          grep -F 'Swift version 6.4.4' ../evidence/toolchain.log
+          grep -F 'x86_64' ../evidence/toolchain.log
+          df -h | tee ../evidence/disk-after-source.log
+      - name: Stage actual TelegramEngine (no stand-ins)
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" 2>&1 | tee ../evidence/stage.log
+          test -s "$TELEGRAM_ENGINE/Package.swift"
+          # Official engine README explicitly allows removing this downloaded Lean toolchain
+          # after a successful stage. It is in this disposable job's staging area only.
+          if [ -d "$TELEGRAM_ENGINE/cache/lean-4.36.0" ]; then rm -rf "$TELEGRAM_ENGINE/cache/lean-4.36.0"; fi
+          df -h | tee ../evidence/disk-after-stage.log
+      - name: Require full FeatureScreensUI in the genuine host dependency graph
+        working-directory: app
+        run: |
+          set -euo pipefail
+          # Evaluate the actual Linux manifest branch after the real engine and all
+          # needed submodules exist; never infer a complete graph from a source grep.
+          for p in FeatureScreensUI AppWiring TelegramHost; do
+            swift package --package-path "packages/$p" --manifest-cache none dump-package > "../evidence/$p.json"
+          done
+          git grep -n -E 'wallpapersHost|WallpaperHooks\.install|pickStorageExceptions|DataUsageAddExceptionCallbackObject' -- packages/AppWiring > ../evidence/shared-hooks.log || true
+          cat ../evidence/shared-hooks.log
+          python3 - <<'PY' | tee -a ../evidence/preflight.log
+          import json, pathlib, sys
+          e = pathlib.Path('../evidence')
+          def get(name): return json.loads((e/(name+'.json')).read_text())
+          fs, wiring, host = map(get, ('FeatureScreensUI','AppWiring','TelegramHost'))
+          prod = {p['name'] for p in fs['products']}
+          target = next((t for t in fs['targets'] if t['name']=='FeatureScreensUI'), None)
+          links = json.dumps(wiring['dependencies'])+' '+json.dumps(host['dependencies'])
+          hooks = (e/'shared-hooks.log').read_text()
+          checks = {
+            'full FeatureScreensUI product on Linux': 'FeatureScreensUI' in prod and target is not None and target.get('path') in (None, 'Sources/FeatureScreensUI'),
+            'FeatureScreensUI linked by AppWiring or TelegramHost': 'featurescreensui' in links.lower(),
+            'owner shared wallpaper host hook': 'wallpapersHost' in hooks,
+            'owner shared storage exception action': 'pickStorageExceptions' in hooks,
+            'real Telegram executable and test target': 'Telegram' in {p['name'] for p in host['products']} and 'TelegramTests' in {t['name'] for t in host['targets']},
+          }
+          for name, good in checks.items(): print(('OK: ' if good else 'BLOCKED: ')+name)
+          if not all(checks.values()):
+              print('No host build or flow result claimed: wait for official public sync.')
+              sys.exit(1)
+          PY
+      # Apply only the reviewed test patch after the real staged package graph check.
+      - name: Apply exact reviewed test-only patch
+        working-directory: app
+        env:
+          TEST_PATCH_B64: 'LS0tIGEvcGFja2FnZXMvVGVsZWdyYW1Ib3N0L1Rlc3RzL1RlbGVncmFtVGVzdHMvU2NyZWVuc1Rlc3RzLnN3aWZ0CisrKyBiL3BhY2thZ2VzL1RlbGVncmFtSG9zdC9UZXN0cy9UZWxlZ3JhbVRlc3RzL1NjcmVlbnNUZXN0cy5zd2lmdApAQCAtMjkxLDYgKzI5MSwzMCBAQAogICAgICAgICBYQ1RBc3NlcnRUcnVlKHRyeSBwYWdlKHNob3dzOiB0aXRsZSkuY29udGFpbnMoIkxvZyBpbiBieSBwaG9uZSBudW1iZXIiKSkKICAgICB9CiAKKyAgICBmdW5jIHRlc3RBU3RvcmFnZUV4Y2VwdGlvblBpY2tlZEZyb21UaGVNb2RhbElzS2VwdEZvclRoZU5leHRTdGFydCgpIHRocm93cyB7CisgICAgICAgIGxldCBzY3JlZW4gPSBbIi0tc2FtcGxlIiwgZm9sZGVyLnBhdGgsICItLW9wZW4iLCAic3RvcmFnZS5leGNlcHRpb25zIl0KKyAgICAgICAgbGV0IHBpY2tlciA9IFsiLS10YXAiLCAiYWRkIiwgIi0td2FpdCIsICI1Il0KKyAgICAgICAgbGV0IGFkZCA9ICJBZGQgUHJpdmF0ZSBDaGF0IiwgcmVtb3ZlID0gIkRlbGV0ZSBBbGwgRXhjZXB0aW9ucyIsIHBlZXIgPSAiNzc3MDAwMiIsIG5hbWUgPSAiQWxpY2UgQ29vcGVyIgorICAgICAgICBmdW5jIG9wZW4oXyBzdGVwczogW1N0cmluZ10gPSBbXSwgd2FpdDogSW50ID0gOCkgdGhyb3dzIC0+IFtbU3RyaW5nOiBBbnldXSB7CisgICAgICAgICAgICBsZXQgdHJlZSA9IGZvbGRlci5hcHBlbmRpbmdQYXRoQ29tcG9uZW50KCJ0cmVlLmpzb24iKQorICAgICAgICAgICAgaWYgRmlsZU1hbmFnZXIuZGVmYXVsdC5maWxlRXhpc3RzKGF0UGF0aDogdHJlZS5wYXRoKSB7IHRyeSBGaWxlTWFuYWdlci5kZWZhdWx0LnJlbW92ZUl0ZW0oYXQ6IHRyZWUpIH0KKyAgICAgICAgICAgIGxldCByZXN1bHQgPSB0cnkgcnVuKFsiLS1kYXkiLCAiLS13YWl0IiwgU3RyaW5nKHdhaXQpXSArIHNjcmVlbiArIHN0ZXBzKQorICAgICAgICAgICAgWENUQXNzZXJ0RXF1YWwocmVzdWx0LnN0YXR1cywgMCwgcmVzdWx0LmxvZykKKyAgICAgICAgICAgIHJldHVybiByZXN1bHQuZWxlbWVudHMKKyAgICAgICAgfQorICAgICAgICBmdW5jIGhhc0lEKF8gaWQ6IFN0cmluZywgXyBlbGVtZW50czogW1tTdHJpbmc6IEFueV1dKSAtPiBCb29sIHsgZWxlbWVudHMuY29udGFpbnMgeyAkMFsiaWQiXSBhcz8gU3RyaW5nID09IGlkIH0gfQorICAgICAgICBsZXQgaW5pdGlhbCA9IHRyeSB0ZXh0cyhvcGVuKHdhaXQ6IDE1KSkKKyAgICAgICAgWENUQXNzZXJ0VHJ1ZShpbml0aWFsLmNvbnRhaW5zKGFkZCkgJiYgIWluaXRpYWwuY29udGFpbnMocmVtb3ZlKSwgIlwoaW5pdGlhbCkiKQorICAgICAgICBsZXQgY2hvaWNlcyA9IHRyeSBvcGVuKHBpY2tlcikKKyAgICAgICAgWENUQXNzZXJ0VHJ1ZShoYXNJRCgicGVlcjoiICsgcGVlciwgY2hvaWNlcykgJiYgdGV4dHMoY2hvaWNlcykuY29udGFpbnMobmFtZSksICJcKHRleHRzKGNob2ljZXMpKSIpCisgICAgICAgIGxldCBjYW5jZWxsZWQgPSB0cnkgdGV4dHMob3BlbihwaWNrZXIgKyBbIi0ta2V5IiwgImVzY2FwZSIsICItLXdhaXQiLCAiMyJdKSkKKyAgICAgICAgWENUQXNzZXJ0VHJ1ZShjYW5jZWxsZWQuY29udGFpbnMoYWRkKSAmJiAhY2FuY2VsbGVkLmNvbnRhaW5zKHJlbW92ZSksICJcKGNhbmNlbGxlZCkiKQorICAgICAgICBsZXQgc2VsZWN0ZWQgPSB0cnkgb3BlbihwaWNrZXIgKyBbIi0tdGFwIiwgInBlZXI6IiArIHBlZXIsICItLXdhaXQiLCAiNSJdKQorICAgICAgICBYQ1RBc3NlcnRUcnVlKGhhc0lEKHBlZXIsIHNlbGVjdGVkKSAmJiB0ZXh0cyhzZWxlY3RlZCkuaXNTdXBlcnNldChvZjogW2FkZCwgbmFtZSwgIk5ldmVyIiwgcmVtb3ZlXSksICJcKHRleHRzKHNlbGVjdGVkKSkiKQorICAgICAgICBsZXQgcmVzdG9yZWQgPSB0cnkgb3BlbigpCisgICAgICAgIFhDVEFzc2VydFRydWUoaGFzSUQocGVlciwgcmVzdG9yZWQpICYmIHRleHRzKHJlc3RvcmVkKS5pc1N1cGVyc2V0KG9mOiBbYWRkLCBuYW1lLCAiTmV2ZXIiLCByZW1vdmVdKSwgIlwodGV4dHMocmVzdG9yZWQpKSIpCisgICAgfQorCiAgICAgZnVuYyB0ZXN0QW5PcGVuZWRBY2NvdW50U2hvd3NJdHNTZXR0aW5ncygpIHRocm93cyB7CiAgICAgICAgIGZvciBfIGluIDAgLi48IDIgewogICAgICAgICAgICAgWENUQXNzZXJ0VHJ1ZSh0cnkgcGFnZSgiLS1zYW1wbGUiLCBmb2xkZXIucGF0aCwgIi0tb3BlbiIsICJzZXR0aW5ncy5ub3RpZmljYXRpb25zIiwgc2hvd3M6ICJQcml2YXRlIENoYXRzIikuY29udGFpbnMoIlNob3cgTWVzc2FnZSBUZXh0IikpCkBAIC0zMTIsNCArMzM2LDM4IEBACiAgICAgICAgIFhDVEFzc2VydFRydWUodHJ5IHBhZ2UoIi0tc2FtcGxlIiwgZm9sZGVyLnBhdGgsICItLWNsaWNrIiwgIjE1MCwyNjUiLCAiLS13YWl0IiwgIjMiLCBzaG93czogIlF1YXJ0ZXJseSBSZXBvcnQucGRmIikuY29udGFpbnMoIldyaXRlIGEgbWVzc2FnZS4uLiIpKQogICAgICAgICBfID0gdHJ5IHBhZ2UoIi0tc2FtcGxlIiwgZm9sZGVyLnBhdGgsICItLXNpemUiLCAiMTEwMHg3MjAiLCAiLS1jbGljayIsICIxNTAsMjY1IiwgIi0td2FpdCIsICIzIiwgIi0tY2xpY2siLCAiMTAyMiw2ODgiLCAiLS13YWl0IiwgIjMiLCBzaG93czogIkVNT0pJICYgUEVPUExFIikKICAgICB9CisKKyAgICBmdW5jIHRlc3RBQ2hvc2VuV2FsbHBhcGVySXNLZXB0Rm9yVGhlTmV4dFN0YXJ0KCkgdGhyb3dzIHsKKyAgICAgICAgbGV0IHBpY2tlciA9IFsiLS1zYW1wbGUiLCBmb2xkZXIucGF0aCwgIi0tZGF5IiwgIi0tb3BlbiIsICJ3YWxscGFwZXIucGlja2VyIiwgIi0td2FpdCIsICIxMCJdCisgICAgICAgIGxldCBwcmV2aWV3ID0gWyItLXRhcCIsICJhY2NlbnQiLCAiLS13YWl0IiwgIjMiXQorICAgICAgICBmdW5jIGNhcHR1cmUoXyBzdGVwczogW1N0cmluZ10gPSBbXSkgdGhyb3dzIC0+IFtbU3RyaW5nOiBBbnldXSB7CisgICAgICAgICAgICBsZXQgdHJlZSA9IGZvbGRlci5hcHBlbmRpbmdQYXRoQ29tcG9uZW50KCJ0cmVlLmpzb24iKQorICAgICAgICAgICAgaWYgRmlsZU1hbmFnZXIuZGVmYXVsdC5maWxlRXhpc3RzKGF0UGF0aDogdHJlZS5wYXRoKSB7IHRyeSBGaWxlTWFuYWdlci5kZWZhdWx0LnJlbW92ZUl0ZW0oYXQ6IHRyZWUpIH0KKyAgICAgICAgICAgIGxldCByZXN1bHQgPSB0cnkgcnVuKHBpY2tlciArIHN0ZXBzKQorICAgICAgICAgICAgWENUQXNzZXJ0RXF1YWwocmVzdWx0LnN0YXR1cywgMCwgcmVzdWx0LmxvZykKKyAgICAgICAgICAgIFhDVEFzc2VydEZhbHNlKHJlc3VsdC5lbGVtZW50cy5pc0VtcHR5LCByZXN1bHQubG9nKQorICAgICAgICAgICAgcmV0dXJuIHJlc3VsdC5lbGVtZW50cworICAgICAgICB9CisgICAgICAgIGZ1bmMgYWNjZW50KF8gZWxlbWVudHM6IFtbU3RyaW5nOiBBbnldXSkgdGhyb3dzIC0+IChsYWJlbDogU3RyaW5nLCBzZWxlY3RlZDogQm9vbCkgeworICAgICAgICAgICAgbGV0IGluZGV4ID0gdHJ5IFhDVFVud3JhcChlbGVtZW50cy5maXJzdEluZGV4IHsgJDBbImlkIl0gYXM/IFN0cmluZyA9PSAiYWNjZW50IiAmJiAkMFsidmlzaWJsZSJdIGFzPyBCb29sID09IHRydWUgfSkKKyAgICAgICAgICAgIGxldCBkZXB0aCA9IHRyeSBYQ1RVbndyYXAoZWxlbWVudHNbaW5kZXhdWyJkZXB0aCJdIGFzPyBJbnQpCisgICAgICAgICAgICBsZXQgbGFiZWwgPSB0cnkgWENUVW53cmFwKGVsZW1lbnRzW2luZGV4XVsibGFiZWwiXSBhcz8gU3RyaW5nKQorICAgICAgICAgICAgbGV0IGRlc2NlbmRhbnRzID0gZWxlbWVudHMuZHJvcEZpcnN0KGluZGV4ICsgMSkucHJlZml4IHsgKCQwWyJkZXB0aCJdIGFzPyBJbnQgPz8gLTEpID4gZGVwdGggfQorICAgICAgICAgICAgbGV0IHNlbGVjdGlvbkNoZWNrbWFyayA9IGRlc2NlbmRhbnRzLmNvbnRhaW5zIHsgJDBbImtpbmQiXSBhcz8gU3RyaW5nID09ICJpbWFnZSIgJiYgJDBbInZpc2libGUiXSBhcz8gQm9vbCA9PSB0cnVlIH0KKyAgICAgICAgICAgIHJldHVybiAobGFiZWwsIHNlbGVjdGlvbkNoZWNrbWFyaykKKyAgICAgICAgfQorICAgICAgICBsZXQgYmVmb3JlID0gdHJ5IGFjY2VudChjYXB0dXJlKCkpCisgICAgICAgIFhDVEFzc2VydEZhbHNlKGJlZm9yZS5zZWxlY3RlZCkKKyAgICAgICAgWENUQXNzZXJ0RmFsc2UoYmVmb3JlLmxhYmVsLmlzRW1wdHkpCisKKyAgICAgICAgbGV0IG9wZW5lZCA9IHRyeSBjYXB0dXJlKHByZXZpZXcpCisgICAgICAgIGxldCBpZHMgPSBTZXQob3BlbmVkLmZpbHRlciB7ICQwWyJ2aXNpYmxlIl0gYXM/IEJvb2wgPT0gdHJ1ZSB9LmNvbXBhY3RNYXAgeyAkMFsiaWQiXSBhcz8gU3RyaW5nIH0pCisgICAgICAgIFhDVEFzc2VydFRydWUoaWRzLmlzU3VwZXJzZXQob2Y6IFsiY2hhdC1wcmV2aWV3IiwgImFwcGx5Il0pLCAiXChpZHMpIikKKworICAgICAgICBsZXQgYXBwbGllZCA9IHRyeSBjYXB0dXJlKHByZXZpZXcgKyBbIi0tdGFwIiwgImFwcGx5IiwgIi0td2FpdCIsICIzIl0pCisgICAgICAgIFhDVEFzc2VydEZhbHNlKGFwcGxpZWQuY29udGFpbnMgeyAkMFsiaWQiXSBhcz8gU3RyaW5nID09ICJhcHBseSIgJiYgJDBbInZpc2libGUiXSBhcz8gQm9vbCA9PSB0cnVlIH0pCisgICAgICAgIGxldCBhZnRlciA9IHRyeSBhY2NlbnQoY2FwdHVyZSgpKQorICAgICAgICBYQ1RBc3NlcnRFcXVhbChhZnRlci5sYWJlbCwgYmVmb3JlLmxhYmVsKQorICAgICAgICBYQ1RBc3NlcnRUcnVlKGFmdGVyLnNlbGVjdGVkLCAiVGhlIGNob3NlbiB3YWxscGFwZXIgbXVzdCBiZSBzZWxlY3RlZCBhZnRlciBhIG5ldyBhcHAgcHJvY2VzcyIpCisgICAgfQogfQo='
+          TEST_PATCH_SHA256: '49b103db36e6db8d0b84460a296c8d84a702ba0bf5517ba08b9b421a287a6d7d'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git hash-object packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift)" = "9f889633d679d29b3c6bb2e5bb0a0d36ce8eefca"
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --exit-code
+          printf '%s' "$TEST_PATCH_B64" | base64 -d > ../evidence/test-only.patch
+          printf '%s  %s\n' "$TEST_PATCH_SHA256" ../evidence/test-only.patch | sha256sum -c -
+          git apply --check --index ../evidence/test-only.patch
+          git apply --index ../evidence/test-only.patch
+          test "$(git diff --cached --name-only)" = "packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift"
+          test "$(git rev-parse :packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift)" = "b0e32df9b9ef8349f16c1698fe66a971f590dc68"
+          test "$(git hash-object packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift)" = "b0e32df9b9ef8349f16c1698fe66a971f590dc68"
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --check
+          git diff --cached --stat | tee ../evidence/patch-stat.log
+      - name: Build genuine native Telegram and run its existing tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/telegram-runtime"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/telegram-runtime"
+          set +e
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' \
+            python3 -B packages/TelegramHost/build.py --engine "$TELEGRAM_ENGINE" --jobs 3 --test 2>&1 | tee ../evidence/host-build-test.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$rc" | tee ../evidence/host-build-test.exit
+          # Preserve the result for final verdict; still collect diagnostics from
+          # a real built app if available after unrelated test failure.
+          { df -h; du -sh "$TELEGRAM_ENGINE" packages/TelegramHost/.build packages/Loom/Devkit/gpui/target core-xprojects/calls/build core-xprojects/ffmpeg/build 2>/dev/null || true; } | tee ../evidence/disk-after-build.log
+          if [ "$rc" -ne 0 ]; then echo 'The actual host build/test command failed; this is NOT a passed candidate.'; fi
+      - name: Collect native application and sample-screen diagnostics
+        if: success() && hashFiles('evidence/host-build-test.exit') != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          bin="$PWD/packages/TelegramHost/.build/debug/Telegram"
+          if [ ! -x "$bin" ]; then echo 'BLOCKED: official build produced no runnable Telegram' | tee ../evidence/flow-diagnostics.log; exit 0; fi
+          for f in "$bin" "$TELEGRAM_ENGINE/native/target/release/libclient_native.a" packages/Loom/Devkit/gpui/target/release/libloom_gpui.so core-xprojects/calls/build/x64/lib/libcall_engine.so; do
+            if [ -s "$f" ]; then sha256sum "$f"; else printf 'MISSING %s\n' "$f"; fi
+          done | tee ../evidence/native.sha256
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/telegram-runtime"
+          export LD_LIBRARY_PATH="$PWD/packages/Loom/Devkit/gpui/target/release:$PWD/core-xprojects/calls/build/x64/lib:${LD_LIBRARY_PATH:-}"
+          ldd "$bin" | tee ../evidence/telegram-ldd.log || true
+          mkdir -p ../evidence/flows
+          # Fresh sample account per attempt. These are exploratory diagnostics:
+          # opening a page or picker is NOT evidence that a selection persists.
+          for flow in storage-exceptions wallpaper-picker; do
+            base="$RUNNER_TEMP/telegram-$flow"
+            mkdir -p "$base/sample" "$base/home" "$base/root"
+            out="$GITHUB_WORKSPACE/evidence/flows/$flow"
+            if [ "$flow" = storage-exceptions ]; then
+              screen=storage.exceptions; taps=(--tap add --wait 4)
+            else
+              screen=wallpaper.picker; taps=()
+            fi
+            set +e
+            HOME="$base/home" XDG_CONFIG_HOME="$base/home" XDG_DATA_HOME="$base/home" \
+              timeout 180 dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' "$bin" \
+              --root "$base/root" --sample "$base/sample" --day --size 900x1000 --wait 9 --open "$screen" --wait 5 "${taps[@]}" \
+              --shot "$out.png" --tree "$out.json" > "$out.log" 2>&1
+            status=$?
+            set -e
+            printf '%s\n' "$status" > "$out.exit"
+            printf '%s exit=%s; exploratory only, NOT a regression-test pass\n' "$flow" "$status" | tee -a ../evidence/flow-diagnostics.log
+            if [ -s "$out.json" ]; then python3 -m json.tool "$out.json" > "$out.pretty.json" || echo "$flow invalid diagnostic tree JSON" >> ../evidence/flow-diagnostics.log; fi
+          done
+      - name: Verify genuine existing control tests and preserve failures
+        if: success() && hashFiles('evidence/host-build-test.exit') != ''
+        run: |
+          set -euo pipefail
+          test "$(cat evidence/host-build-test.exit)" = 0
+          python3 - <<'PY' | tee evidence/control-result.log
+          import pathlib,re
+          log=pathlib.Path('evidence/host-build-test.log').read_text()
+          names=['testTheListOfCountriesIsFoundNextToTheProgram','testGeneralSettingsShowTheEnglishStringsAndEscapeKeepsThePage','testASecondCopyStopsWithoutTouchingTheFolder','testAStorageExceptionPickedFromTheModalIsKeptForTheNextStart','testAChosenWallpaperIsKeptForTheNextStart']
+          for name in names:
+              assert re.search(r"Test Case '.*ScreensTests\."+name+r"' passed",log), 'missing real passed control: '+name
+              assert not re.search(r"Test Case '.*ScreensTests\."+name+r"' (?:failed|skipped)\b",log), 'non-pass outcome: '+name
+              print('PASS:',name)
+          print('Actual host build.py --test exit 0; both named user-flow tests and three native controls executed and passed.')
+          PY
+          cat evidence/control-result.log >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify source remains stock except expressly supplied test patch
+        if: success() && hashFiles('evidence/host-build-test.exit') != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git diff --name-only --ignore-submodules=all | tee ../evidence/changed-paths.log
+          git diff --exit-code --ignore-submodules=all
+          test "$(git diff --cached --name-only)" = "packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift"
+          test "$(git rev-parse :packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift)" = "b0e32df9b9ef8349f16c1698fe66a971f590dc68"
+          test "$(git hash-object packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift)" = "b0e32df9b9ef8349f16c1698fe66a971f590dc68"
+          for p in packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tg_owt submodules/tgcalls submodules/tlottie; do
+            test "$(git -C "$p" rev-parse HEAD)" = "$(git rev-parse HEAD:"$p")"
+          done
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_SHA"
+          git submodule status | tee ../evidence/final-submodules.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: launch3284-native-host-test-candidate
+          path: evidence/
+          if-no-files-found: error
