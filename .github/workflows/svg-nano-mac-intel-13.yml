@@ -1,0 +1,435 @@
+name: SVG Nano native macOS Intel 13 package parity with stock deployment check
+# Fork CI only. Standard public runner; not a signed service or app build.
+on:
+  push:
+    branches: [dot-svg-nano-mac-intel-13-ci]
+    paths: [.github/workflows/svg-nano-mac-intel-13.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: svg-nano-mac-intel-13-pinned-check
+  cancel-in-progress: false
+
+jobs:
+  mac-image-decode:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-svg-nano-mac-intel-13-ci' && github.event.repository.private == false
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CANDIDATE_SHA: ab77797ea36c38cba6c11f37cd1b3664e23dfbc6
+      BASE_SHA: de446d577a67b3433f987420153f12ebf0b97dea
+      LOOM_SHA: 7a1e98689ffacb55cad1cca0eea14e1a0fb39609
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      TEST_MACOS_TRIPLE: x86_64-apple-macosx13.0
+      TEST_MACOS_MINIMUM: "13.0"
+    steps:
+      - name: Verify standard Intel Mac and stable Xcode
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test -d "$DEVELOPER_DIR"
+          sw_vers
+          xcodebuild -version | tee "$RUNNER_TEMP/svg-mac-xcode.log"
+          grep -Fx 'Xcode 26.6' "$RUNNER_TEMP/svg-mac-xcode.log"
+          grep -Fx 'Build version 17F113' "$RUNNER_TEMP/svg-mac-xcode.log"
+          xcrun swift --version
+          xcrun swift test --help > "$RUNNER_TEMP/svg-mac-test-help.log"
+          grep -F -- "--triple" "$RUNNER_TEMP/svg-mac-test-help.log"
+          grep -F -- "--build-system" "$RUNNER_TEMP/svg-mac-test-help.log"
+          xcrun --sdk macosx --show-sdk-version
+          cmake --version
+          df -h "$RUNNER_TEMP"
+      - name: Checkout the immutable candidate and its base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: ab77797ea36c38cba6c11f37cd1b3664e23dfbc6
+          persist-credentials: false
+          fetch-depth: 12
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitmodules
+            /core-xprojects/libwebp/
+            /scripts/sync-headers.sh
+            /packages/BoundedInflate/
+            /packages/ImageDecodeXPC/
+            /packages/Loom
+            /packages/PlatformIsolation/
+            /packages/PlatformMac/
+            /packages/PlatformServices/
+            /packages/Strings/
+            /packages/Svg/
+            /packages/SwiftMath/
+            /packages/UniqueGiftRenderer/
+            /Resources/data/builtin-wallpaper-svg
+            /Telegram-Mac/app/main.swift
+            /Telegram-Mac/packages-integration/hooks/LoomUIContextExtensions.swift
+      - name: Verify the exact candidate and pinned Loom
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = 0661d4cbf2299af04f2f80f34f08af3529c2ffbf
+          git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse "$BASE_SHA:packages/Loom")" = "$LOOM_SHA"
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git diff --stat "$BASE_SHA" "$CANDIDATE_SHA"
+          python3 - <<'PY'
+          import os, subprocess
+          expected = sorted([
+              "packages/ImageDecodeXPC/Package.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift",
+              "packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift",
+              "packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift",
+          ])
+          result = subprocess.check_output(["git", "diff", "--name-only", os.environ["BASE_SHA"], os.environ["CANDIDATE_SHA"]], text=True)
+          assert sorted(result.splitlines()) == expected, result
+          PY
+          shasum -a 256 -c <<'HASHES'
+          20b98ab267c9c67295fd35612df20348a789c35849019b434279ab25c8a2ab20  packages/ImageDecodeXPC/Package.swift
+          be009cc67af5aeac9d1ff954e69175fb95029e7db9bcfc3e5b9791509296717a  packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift
+          b977bce1243432e211d13b843b7adbc167be6f9a78021fc85667e3d10b386d21  packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
+          b0a5bd544d4f1cf8b2ce1a920c0f4356651d8e22187d060b9d65553d0d002f10  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          bcaf69b3380dfd1af2372f46f6d734b035b8562b8d548cd82f703e4f519d30cc  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift
+          411a97040756f56baf692e5ddfaa8d7c52dfd2ff6fd9b217c7158f0b081590c0  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          6b56e5b5a31081d46a4b7c6d503c11235f37499486294c77753f8d25af0c520d  Resources/data/builtin-wallpaper-svg
+          HASHES
+      - name: Reproduce the unrelated stock minimum-deployment compile failure
+        run: |
+          set -euo pipefail
+          unset LOOM_PORTABLE LOOM_PORTABLE_WEBP MACOSX_DEPLOYMENT_TARGET
+          # Exact stock production/dependency graph. This is a separate baseline
+          # build of the actual PlatformMac target, not a synthetic source snippet.
+          paths=(
+            packages/ImageDecodeXPC/Package.swift
+            packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift
+            packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift
+            packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          )
+          git restore --source="$BASE_SHA" --worktree -- "${paths[@]}"
+          test -z "$(git diff --name-only "$BASE_SHA")"
+          shasum -a 256 -c <<'HASHES'
+          770e52271c58a67a91de349d1dae2174417f519b80b76f9f0ece464987234c3f  packages/PlatformMac/Sources/PlatformMac/MacSystemServices.swift
+          89c88e8b3473547498dbfd9b64921174e0b90a9629586a68c3bafd664d0402f7  packages/PlatformMac/Package.swift
+          HASHES
+          grep -F 'platforms: [.macOS(.v10_13)]' packages/PlatformMac/Package.swift
+          nl -ba packages/PlatformMac/Sources/PlatformMac/MacSystemServices.swift | sed -n '53,65p'
+          stock_scratch="$RUNNER_TEMP/svg-mac-stock-default"
+          stock_status=0
+          xcrun swift build --package-path packages/PlatformMac --scratch-path "$stock_scratch" \
+            --build-system swiftbuild --jobs 2 --target PlatformMac --verbose 2>&1 | tee "$RUNNER_TEMP/svg-mac-stock-default.log" || stock_status=$?
+          echo "$stock_status" > "$RUNNER_TEMP/svg-mac-stock-default.status"
+          # Only continue on the exact known upstream problem; an unexpected
+          # success or a different fatal build error is not this reproduction.
+          test "$stock_status" -ne 0
+          grep -E 'MacSystemServices\.swift:54:[0-9]+: error:' "$RUNNER_TEMP/svg-mac-stock-default.log"
+          grep -E 'MacSystemServices\.swift:60:[0-9]+: error:' "$RUNNER_TEMP/svg-mac-stock-default.log"
+          grep -E 'MacSystemServices\.swift:65:[0-9]+: error:' "$RUNNER_TEMP/svg-mac-stock-default.log"
+          grep -F 'ASAuthorizationControllerDelegate' "$RUNNER_TEMP/svg-mac-stock-default.log"
+          grep -F 'ASAuthorizationControllerPresentationContextProviding' "$RUNNER_TEMP/svg-mac-stock-default.log"
+          grep -F 'macOS 10.13' "$RUNNER_TEMP/svg-mac-stock-default.log"
+          {
+            echo '### Stock normal minimum deployment: reproduced unrelated compile failure'
+            echo
+            echo "PlatformMac, unchanged exact base $BASE_SHA, normal manifest macOS 10.13, SwiftBuild exit $stock_status; no XCTest ran in this check."
+            echo
+            grep -E 'MacSystemServices\.swift:(54|60|65):[0-9]+: error:' "$RUNNER_TEMP/svg-mac-stock-default.log" || true
+            echo
+            echo 'The remaining native parity run explicitly targets macOS 13.0 on both base and candidate. It is a supplemental test configuration, not a pass at the project minimum.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Restore immutable candidate bytes; no edits to dependencies or manifests.
+          git restore --source="$CANDIDATE_SHA" --worktree -- "${paths[@]}"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          # Free only this dedicated disposable stock build directory; its log is retained.
+          rm -rf "$stock_scratch"
+      - name: Build genuine native libwebp from the pinned vendored source
+        run: |
+          set -euo pipefail
+          # This is the same archive, hash, static build options and header layout
+          # as core-xprojects/libwebp/libwebp/build-cmake.sh. Build only in CI.
+          # Explicit test-only deployment target 13.0, used identically for both variants.
+          archive="$PWD/core-xprojects/libwebp/libwebp-1.6.0.tar.gz"
+          echo "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564  $archive" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/svg-webp-src"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/svg-webp-src"
+          source="$RUNNER_TEMP/svg-webp-src/libwebp-1.6.0"
+          test -f "$source/CMakeLists.txt"
+          build="$RUNNER_TEMP/svg-webp-build"
+          cmake -S "$source" -B "$build" -G 'Unix Makefiles' \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$TEST_MACOS_MINIMUM" \
+            -DWEBP_LINK_STATIC=1 -DBUILD_SHARED_LIBS=OFF \
+            -DWEBP_BUILD_CWEBP=0 -DWEBP_BUILD_DWEBP=0 -DWEBP_BUILD_IMG2WEBP=0 \
+            -DWEBP_BUILD_ANIM_UTILS=0 -DWEBP_BUILD_GIF2WEBP=0 -DWEBP_BUILD_VWEBP=0 \
+            -DWEBP_BUILD_WEBPINFO=0 -DWEBP_BUILD_LIBWEBPMUX=0 -DWEBP_BUILD_WEBPMUX=0 -DWEBP_BUILD_EXTRAS=0
+          cmake --build "$build" --parallel 2
+          native="$PWD/core-xprojects/libwebp/build/libwebp"
+          mkdir -p "$native/lib" "$native/include"
+          for name in webp webpdecoder webpdemux sharpyuv; do
+            test -s "$build/lib${name}.a"
+            test "$(lipo -archs "$build/lib${name}.a")" = x86_64
+            cp "$build/lib${name}.a" "$native/lib/"
+          done
+          for name in decode encode types mux mux_types demux; do
+            cp "$source/src/webp/$name.h" "$native/include/"
+          done
+          sh scripts/sync-headers.sh "$native/include" submodules/libwebp/SharedHeaders/libwebp/include
+          for name in decode encode types mux mux_types demux; do
+            test -s "submodules/libwebp/SharedHeaders/libwebp/include/$name.h"
+            cmp "$source/src/webp/$name.h" "submodules/libwebp/SharedHeaders/libwebp/include/$name.h"
+          done
+          shasum -a 256 "$native/lib/"*.a
+          test -z "$(git status --porcelain --untracked-files=no)"
+          df -h "$RUNNER_TEMP"
+      - name: Verify actual native manifest and add ephemeral parity test
+        run: |
+          set -euo pipefail
+          # Do not select LOOM_PORTABLE. No product file is edited.
+          unset LOOM_PORTABLE LOOM_PORTABLE_WEBP MACOSX_DEPLOYMENT_TARGET
+          xcrun swift package --package-path packages/ImageDecodeXPC --scratch-path "$RUNNER_TEMP/svg-mac-spm" dump-package > "$RUNNER_TEMP/svg-mac-manifest.json"
+          python3 - <<'PY'
+          import json, os
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "svg-mac-manifest.json")) as f:
+              targets = {t["name"]: t["type"] for t in json.load(f)["targets"]}
+          for name in ("ImageDecodeServer", "ImageDecodeWebPNative", "ImageDecodeNative", "ImageDecodeTransportNative"):
+              assert name in targets, targets
+          test_targets = {name for name, kind in targets.items() if kind == "test"}
+          assert test_targets == {"ImageDecodeXPCTests", "ImageDecodeCoreTests", "ImageDecodeCacheTests", "ImageDecodeValidationTests"}, test_targets
+          print("Actual native Mac image server and XPC XCTest target are in the manifest")
+          PY
+          probe=packages/ImageDecodeXPC/Tests/ImageDecodeXPCTests/SvgNanoNativeParityProbe.swift
+          test ! -e "$probe"
+          cat > "$probe" <<'SWIFT'
+          import Foundation
+          import XCTest
+          import PlatformServices
+          @testable import ImageDecodeXPC
+          @testable import ImageDecodeServer
+          @testable import ImageDecodeTransport
+          
+          final class SvgNanoNativeParityProbe: ImageDecodeLiveTestCase {
+              private func pixels(_ result: ImageDecodeResult, width: Int, height: Int) throws -> Data {
+                  XCTAssertEqual(result.typeIdentifier, "public.svg-image")
+                  XCTAssertEqual(result.originalSize, CGSize(width: width, height: height))
+                  XCTAssertEqual(result.frameCount, 1)
+                  XCTAssertEqual(result.orientation, 1)
+                  let raster = try XCTUnwrap(result.raster)
+                  XCTAssertEqual([raster.width, raster.height], [width, height])
+                  let data = try XCTUnwrap(raster.pixels).premultipliedRGBA
+                  XCTAssertEqual(data.count, width * height * 4)
+                  return data
+              }
+          
+              private func output(_ source: Data, options: ImageDecodeOptions, width: Int, height: Int,
+                                  name: String, directory: URL) throws -> Data {
+                  let reply = try ImageDecodeEngine.decode(source, options: options).get()
+                  let direct = try pixels(XCTUnwrap(ImageDecodeResult(reply, options: options)), width: width, height: height)
+                  let viaClient = try pixels(XCTUnwrap(remote(source, options: options)), width: width, height: height)
+                  XCTAssertEqual(direct, viaClient, name)
+                  XCTAssertTrue(viaClient.enumerated().contains { $0.offset % 4 == 3 && $0.element != 0 }, name)
+                  try direct.write(to: directory.appendingPathComponent(name + "-direct.rgba"))
+                  try viaClient.write(to: directory.appendingPathComponent(name + "-client.rgba"))
+                  return viaClient
+              }
+          
+              func testNativeSvgParity() throws {
+                  let directory = URL(fileURLWithPath: try XCTUnwrap(ProcessInfo.processInfo.environment["SVG_PARITY_DIRECTORY"]), isDirectory: true)
+                  let asymmetric = Data(#"<svg width="8" height="8"><path d="M0 0h8v2H0z"/></svg>"#.utf8)
+                  let compressed = try XCTUnwrap(Data(base64Encoded: "H4sIAAAAAAACA7MpLktXKM9MKcmwVbJQUshIzUzPKAEx7WwKEksyFFJslXwNFAwyLMqMPAyqlPTtbPSBOuwAHvlIFDcAAAA="))
+                  var options = ImageDecodeOptions(maxPixelSize: 64, format: .svgNano)
+                  options.size = CGSize(width: 8, height: 8)
+                  options.scale = 2
+                  let raw = try output(asymmetric, options: options, width: 16, height: 16, name: "asymmetric-raw", directory: directory)
+                  let gzip = try output(compressed, options: options, width: 16, height: 16, name: "asymmetric-gzip", directory: directory)
+                  XCTAssertEqual(raw, gzip)
+                  let rgba = Array(raw)
+                  func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+                      let start = (y * 16 + x) * 4
+                      return Array(rgba[start ..< start + 4])
+                  }
+                  // Exactly the same assertion as the real Linux confined regression.
+                  XCTAssertEqual(pixel(4, 1), [0, 0, 0, 255])
+                  XCTAssertEqual(pixel(4, 14), [0, 0, 0, 0])
+          
+                  let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                  let wallpaper = try Data(contentsOf: root.appendingPathComponent("Resources/data/builtin-wallpaper-svg"))
+                  for (width, height) in [(80, 128), (160, 256), (400, 800)] {
+                      options = ImageDecodeOptions(format: .svgNano)
+                      options.size = CGSize(width: width, height: height)
+                      _ = try output(wallpaper, options: options, width: width, height: height,
+                                     name: "wallpaper-\(width)x\(height)", directory: directory)
+                  }
+              }
+          }
+          SWIFT
+          echo "38d9757cfe271d68158123dfb4d16fda91cf3504360a09d53e12b6da1e1a3fee  $probe" | shasum -a 256 -c
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Run identical explicit macOS 13 native package tests and parity on candidate and baseline
+        run: |
+          set -euo pipefail
+          unset LOOM_PORTABLE LOOM_PORTABLE_WEBP MACOSX_DEPLOYMENT_TARGET
+          scratch="$RUNNER_TEMP/svg-mac-spm"
+          probe=packages/ImageDecodeXPC/Tests/ImageDecodeXPCTests/SvgNanoNativeParityProbe.swift
+          filter='ImageDecodeResourceAttackTests|ImageDecodeTests.(testCompressedImagesInflateOnlyInsideService|testStickerAnimatedWebPSVGAndPreparedBounds)|SvgNanoNativeParityProbe.testNativeSvgParity'
+          mkdir -p "$RUNNER_TEMP/svg-mac-parity"
+          # SwiftPM SwiftBuild treats the explicit versioned Darwin triple as a
+          # deployment-target build setting override (not the legacy build graph).
+          # Inspect actual compiled products; if override does not take effect, fail.
+          verify_modern_target() {
+            local variant="$1"
+            local binary_list="$RUNNER_TEMP/svg-mac-$variant-binary-paths.txt"
+            find "$scratch" -type f -path '*/ImageDecodeXPCPackageTests.xctest/Contents/MacOS/ImageDecodeXPCPackageTests' > "$binary_list"
+            test "$(wc -l < "$binary_list" | tr -d ' ')" = 1
+            local binary
+            binary=$(cat "$binary_list")
+            test "$(lipo -archs "$binary")" = x86_64
+            xcrun otool -l "$binary" > "$RUNNER_TEMP/svg-mac-$variant-test-binary-otool.log"
+            local object_list="$RUNNER_TEMP/svg-mac-$variant-platformmac-objects.txt"
+            find "$scratch" -type f -name 'MacSystemServices.o' > "$object_list"
+            # A whole-module/merged object also proves the same settings for this
+            # target if SwiftBuild emits one such object rather than per-file objects.
+            if [ ! -s "$object_list" ]; then find "$scratch" -type f -name 'PlatformMac.o' > "$object_list"; fi
+            test -s "$object_list"
+            local object
+            while IFS= read -r object; do
+              test "$(lipo -archs "$object")" = x86_64
+              xcrun otool -l "$object" > "$RUNNER_TEMP/svg-mac-$variant-platformmac-object-otool.log"
+              grep -E '^[[:space:]]*minos[[:space:]]+13\.0(\.0)?$' "$RUNNER_TEMP/svg-mac-$variant-platformmac-object-otool.log"
+            done < "$object_list"
+            grep -E '^[[:space:]]*minos[[:space:]]+13\.0(\.0)?$' "$RUNNER_TEMP/svg-mac-$variant-test-binary-otool.log"
+            printf 'Verified %s Mach-O minimum macOS 13.0, Intel binary and PlatformMac target\n' "$variant" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          run_variant() {
+            local variant="$1"
+            export SVG_PARITY_DIRECTORY="$RUNNER_TEMP/svg-mac-parity/$variant"
+            mkdir "$SVG_PARITY_DIRECTORY"
+            xcrun swift test --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+              --build-system swiftbuild --triple "$TEST_MACOS_TRIPLE" \
+              --jobs 2 --parallel --num-workers 1 --filter "$filter" \
+              --xunit-output "$RUNNER_TEMP/svg-mac-$variant.xml" 2>&1 | tee "$RUNNER_TEMP/svg-mac-$variant.log"
+            verify_modern_target "$variant"
+          }
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          run_variant candidate
+          # Actual unfiltered native package suite, using the same just-built test binary.
+          # Keep its result separate and capture failure without losing focused baseline proof.
+          export SVG_PARITY_DIRECTORY="$RUNNER_TEMP/svg-mac-parity/candidate-full"
+          mkdir "$SVG_PARITY_DIRECTORY"
+          full_status=0
+          xcrun swift test --skip-build --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            --build-system swiftbuild --triple "$TEST_MACOS_TRIPLE" \
+            --jobs 2 --parallel --num-workers 1 \
+            --xunit-output "$RUNNER_TEMP/svg-mac-candidate-full.xml" 2>&1 | tee "$RUNNER_TEMP/svg-mac-candidate-full.log" || full_status=$?
+          printf '%s\n' "$full_status" > "$RUNNER_TEMP/svg-mac-candidate-full.status"
+          # Restore all six exact product paths, including the Linux-only tests.
+          # The sole supplemental, untracked test probe remains unchanged.
+          git restore --source="$BASE_SHA" --worktree -- \
+            packages/ImageDecodeXPC/Package.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift \
+            packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          test -z "$(git diff --name-only "$BASE_SHA")"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          echo "38d9757cfe271d68158123dfb4d16fda91cf3504360a09d53e12b6da1e1a3fee  $probe" | shasum -a 256 -c
+          run_variant baseline
+      - name: Require existing tests to pass and compare every actual rendered byte
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, re, xml.etree.ElementTree as ET
+          from collections import Counter
+          from pathlib import Path
+          temporary = Path(os.environ["RUNNER_TEMP"])
+          tests = Path("packages/ImageDecodeXPC/Tests/ImageDecodeXPCTests")
+          attacks = set(re.findall(r"^\s*func (test\w+)\(", (tests / "ImageDecodeResourceAttackTests.swift").read_text(), re.M))
+          assert attacks >= {"testUTF16DTDDoesNotBypassSVGPreflight", "testSVGPreflightRejectsAlternateEncodingBeforeEntityExpansion"}
+          wanted = attacks | {"testCompressedImagesInflateOnlyInsideService", "testStickerAnimatedWebPSVGAndPreparedBounds", "testNativeSvgParity"}
+          for name in ("candidate", "baseline"):
+              cases = list(ET.parse(temporary / f"svg-mac-{name}.xml").iter("testcase"))
+              names = [re.split(r"[./]", case.attrib["name"])[-1] for case in cases]
+              assert len(names) == len(wanted) and set(names) == wanted, names
+              assert all(case.find("failure") is None and case.find("error") is None and case.find("skipped") is None for case in cases)
+              print(f"MAC {name}: {len(cases)}/{len(wanted)} package/renderer tests passed (none skipped)")
+          # Enumerate every test method in actual native manifest targets, with multiplicity.
+          # Linux-only process tests are not in the native Mac manifest.
+          native_test_names = []
+          # The merged portable color profile class is not compiled on Macs; check
+          # its exact conditional guard and methods rather than counting them as skips.
+          portable_profile = tests / "ImageDecodePortableColorSpaceTests.swift"
+          portable_text = portable_profile.read_text().strip()
+          assert portable_text.startswith("#if !canImport(CoreGraphics)\n") and portable_text.endswith("\n#endif")
+          assert set(re.findall(r"^\s*func (test\w+)\(", portable_text, re.M)) == {
+              "testOnlyTheTwoPortableProfilesAreAccepted", "testProfilesMapToPortablePlatformSpaces"}
+          counts = {"ImageDecodeXPCTests": 103, "ImageDecodeCoreTests": 28,
+                    "ImageDecodeCacheTests": 4, "ImageDecodeValidationTests": 51}
+          for name, count in counts.items():
+              names = []
+              for source in (tests.parent / name).glob("*.swift"):
+                  if source == portable_profile:
+                      continue
+                  names.extend(re.findall(r"^\s*func (test\w+)\(", source.read_text(), re.M))
+              assert len(names) == count, (name, len(names), count)
+              native_test_names.extend(names)
+          assert len(native_test_names) == 186, len(native_test_names)
+          full_status = int((temporary / "svg-mac-candidate-full.status").read_text())
+          full_report = temporary / "svg-mac-candidate-full.xml"
+          full_proof = f"### Full native Mac package: FAILED (exit {full_status}; missing or malformed XCTest report)"
+          full_ok = False
+          if full_report.is_file():
+              full_cases = list(ET.parse(full_report).iter("testcase"))
+              full_names = [re.split(r"[./]", case.attrib["name"])[-1] for case in full_cases]
+              failures = [case.attrib["name"] for case in full_cases
+                          if any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))]
+              full_ok = full_status == 0 and Counter(full_names) == Counter(native_test_names) and not failures
+              full_proof = f"### Full native Mac package: {len(full_cases)-len(failures)}/{len(native_test_names)} reported passing ({len(failures)} failures/errors/skips; exit {full_status})"
+              if failures:
+                  full_proof += "\n\n" + "\n".join(f"- {name}" for name in failures)
+              if Counter(full_names) != Counter(native_test_names):
+                  full_proof += "\n\nMissing/unexpected test names: " + str(Counter(native_test_names)-Counter(full_names)) + " / " + str(Counter(full_names)-Counter(native_test_names))
+          print(full_proof)
+          directory = temporary / "svg-mac-parity"
+          fixtures = {"asymmetric-raw": (16,16), "asymmetric-gzip": (16,16), "wallpaper-80x128": (80,128), "wallpaper-160x256": (160,256), "wallpaper-400x800": (400,800)}
+          expected = {f"{fixture}-{path}.rgba" for fixture in fixtures for path in ("direct", "client")}
+          variants = ("baseline", "candidate", "candidate-full") if full_ok else ("baseline", "candidate")
+          for name in variants:
+              assert {p.name for p in (directory / name).iterdir()} == expected
+          lines = ["| Actual fixture | Pixels | Mac baseline and candidate SHA256 (native client RGBA) | Nonzero alpha |",
+                   "| --- | ---: | --- | ---: |"]
+          for fixture, (width, height) in fixtures.items():
+              outputs = [(directory / name / f"{fixture}-{path}.rgba").read_bytes() for name in variants for path in ("direct", "client")]
+              assert all(len(output) == width*height*4 for output in outputs), fixture
+              assert all(output == outputs[0] for output in outputs), f"RGBA differs in {fixture}"
+              alpha = sum(a != 0 for a in outputs[0][3::4])
+              assert alpha > 0
+              digest = hashlib.sha256(outputs[0]).hexdigest()
+              lines.append(f"| {fixture} | {width}x{height} | `{digest}` | {alpha} |")
+          print("\n".join(lines))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("### Supplemental explicit macOS 13.0 deployment on Intel (not project minimum 10.13)\n\n")
+              summary.write(f"### Focused native Mac package tests: {len(wanted)}/{len(wanted)} candidate AND baseline (none skipped)\n\n")
+              summary.write(full_proof+"\n\n")
+              summary.write("Five real fixtures, full premultiplied RGBA equality: Mac native direct decoder and headless package client, candidate vs exact prior production.\n\n")
+              summary.write("\n".join(lines)+"\n\n")
+              summary.write("Same upright asymmetric pixels/canvas as the actual Linux confined regression. No full Linux-vs-Mac byte comparison or signed Mac service/app test is claimed.\n")
+          assert full_ok, full_proof
+          PY
+          # The probe was never tracked, and all baseline product bytes were restored.
+          cmp packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift <(git show "$BASE_SHA:packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift")
