@@ -21,10 +21,10 @@ jobs:
       run:
         shell: bash
     env:
-      CANDIDATE_SHA: 0265875c3523487b83915b1752e52e25d1fdb9a0
-      BASE_SHA: ca5004c3bd18b1c7c94a93b4542ba86a1835d9d7
-      LOOM_SHA: 14e930c1fc31f2c54bce8c900900726383fa1b68
-      CANDIDATE_TREE: 4347f79203bb01d12e0df3832aab588adae8b8a6
+      CANDIDATE_SHA: ff4ee305c3a3c5b9bb5632db00417ff02bf52a54
+      BASE_SHA: 8a1d739d3e40ce19811d5b7f9816a670f7f2b9af
+      LOOM_SHA: c8683cc932569fc94c31a28aedd119992290dd78
+      CANDIDATE_TREE: 1dc0216ebe21aceec3edd8643ad6f1599c99d4d7
       SWIFT_ARCHIVE_SHA256: d43c5cd756284117b617ffc7a2bfa262073c2777eb13c26ef5f2fc68b6e28ef6
       RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_BUILD_JOBS: '2'
@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TheStalin1/telegram-macos
-          ref: 0265875c3523487b83915b1752e52e25d1fdb9a0
+          ref: ff4ee305c3a3c5b9bb5632db00417ff02bf52a54
           persist-credentials: false
           fetch-depth: 16
           sparse-checkout-cone-mode: false
@@ -95,11 +95,11 @@ jobs:
           0583bd6027ebabb9659ea6de5e7948d89f52cdec6439bf88d11960df4ede5b27  .gitmodules
           6b56e5b5a31081d46a4b7c6d503c11235f37499486294c77753f8d25af0c520d  Resources/data/builtin-wallpaper-svg
           10dc05bb98cf8ae9291b086645c4ba6aa35cfeb2cddd0be72062b4914f90d52a  core-xprojects/loom-media/build.sh
-          7cb72a53e85c6de83f531fed834ff206ca38192e196530713506e9a7f0a5b6c7  packages/ImageDecodeXPC/Package.swift
-          74089c660b8e86eafdae96557337cf2d0eb2303338d0c40f5bcf765966f186de  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          03f1c8d3928310480b547833d320c6f5ade7aa2e0e074a39ac79d75e945b64de  packages/ImageDecodeXPC/Package.swift
+          8eb59490769bc7954d17ac61737122e1841cb37604d07eba34ec3805fbda3e31  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
           9e349d20a92e56c0ea6db2be6404c691c258432d628d298df1e49575bc725e8b  packages/ImageDecodeXPC/Sources/ImageDecodeService/TruevisionTarga.swift
           c5040e34bba7011a003e590c080a5097347a24bbe19e88ee156816b6a20c99b9  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/AnimatedPictureProcessTests.swift
-          fa2e88f7cb204fd995b8fac5e53d986559c9e262ad516f6ae6c0413d142c0eea  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          1180759a92f9f8b178bd8e11d356768eaab2e259f3d86382cc6a413ab379d528  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
           79c913410d7a0e511adf9decbca2b133dd83eaba1c39c4a7ea1ac3c6e01d2728  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/PictureSample.swift
           d5a773d2397cca8fab49aba24bbf221a5010e04e4d898fba306d0d25cf8bb6ba  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/TruevisionTargaProcessTests.swift
           HASHES
@@ -159,8 +159,8 @@ jobs:
           import os, re, xml.etree.ElementTree as ET
           from pathlib import Path
           test_dir = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests")
-          expected_by_file = {"AnimatedPictureProcessTests.swift":["testEveryFrameHasItsPixelsAndDelayInOrderBackwardsAndWithoutASession","testSessionsAreIndependentLimitedAndFreedWhenTheyEnd","testAnEndedSessionGivesItsMemoryBack","testAFilmThatCanNeverFitIsRefusedAndNotBusyForEver","testFramesAreConvertedToDisplayP3","testAFilmTooLargeToConvertIsRefusedAndStaysOpenWithoutTheMemoryForOpening","testOnlyOpeningAFilmNeedsTheMemoryForOpening","testOpenGIFsGiveTheMemoryForOpeningBack","testFilmsWaitingForMemoryDontBlockEachOther","testLongFilmsArePlayedAndFilmsOverTheLimitsAreRefused","testAWebPWithOneFrameIsShownLikeAnyOther","testCutAndDamagedFilmsNeverBecomeAStillPicture","testACancelledRequestAndAKilledHelperDontLoseTheFilm","testIdleWebPSessionsMakeRoom"],"ImageDecodeProcessTests.swift":["testPicturesComeThroughTheClient","testPicturesConvertToDisplayP3AndKeepTheDefaultBytes","testStickerOutlineUsesTheRequestedDisplayColorSpace","testAnUnknownColorSpaceProfileIsRefusedByTheHelper","testUnsupportedFormatsWithDisplayP3AreRefusedCleanly","testPicturesAreTurnedAndScaledAsAsked","testWindowsBitmapsThroughTheClient","testBitmapThumbnailRespectsPixelLimitsAndRowOrder","testBitmapBoundsAndFormatRestrictions","testCompressedBitmapRowsAndSkippedPixels","testCompressedBitmapBoundsAndRecovery","testBitmapLockdownPersistsInTheHelper","testEveryPageOfATIFFComesThroughTheClient","testAFaxWithUnequalResolutionGetsItsShape","testALargeTIFFIsScaledStripByStrip","testStickerOutlinesAreDrawn","testRefusedAndDamagedPicturesAreNotRememberedAndTheHelperKeepsRunning","testPicturesDecodedTogetherKeepTheirOwnPixelsWithinOneHelper","testAKilledHelperIsReplacedAndThePictureArrives"],"PictureSample.swift":[],"TruevisionTargaProcessTests.swift":["testTGAFileThroughConfinedHelper","testTGAGrayscaleAndPackedRGB555ThroughConfinedHelper","testTGARejectsDamagedAndAmbiguousFiles","testTGALockdownPersistsInTheHelper"]}
-          stock_by_file = {"AnimatedPictureProcessTests.swift":["testEveryFrameHasItsPixelsAndDelayInOrderBackwardsAndWithoutASession","testSessionsAreIndependentLimitedAndFreedWhenTheyEnd","testAnEndedSessionGivesItsMemoryBack","testAFilmThatCanNeverFitIsRefusedAndNotBusyForEver","testFramesAreConvertedToDisplayP3","testAFilmTooLargeToConvertIsRefusedAndStaysOpenWithoutTheMemoryForOpening","testOnlyOpeningAFilmNeedsTheMemoryForOpening","testOpenGIFsGiveTheMemoryForOpeningBack","testFilmsWaitingForMemoryDontBlockEachOther","testLongFilmsArePlayedAndFilmsOverTheLimitsAreRefused","testAWebPWithOneFrameIsShownLikeAnyOther","testCutAndDamagedFilmsNeverBecomeAStillPicture","testACancelledRequestAndAKilledHelperDontLoseTheFilm","testIdleWebPSessionsMakeRoom"],"ImageDecodeProcessTests.swift":["testPicturesComeThroughTheClient","testPicturesConvertToDisplayP3AndKeepTheDefaultBytes","testStickerOutlineUsesTheRequestedDisplayColorSpace","testAnUnknownColorSpaceProfileIsRefusedByTheHelper","testUnsupportedFormatsWithDisplayP3AreRefusedCleanly","testPicturesAreTurnedAndScaledAsAsked","testWindowsBitmapsThroughTheClient","testBitmapThumbnailRespectsPixelLimitsAndRowOrder","testBitmapBoundsAndFormatRestrictions","testCompressedBitmapRowsAndSkippedPixels","testCompressedBitmapBoundsAndRecovery","testBitmapLockdownPersistsInTheHelper","testEveryPageOfATIFFComesThroughTheClient","testAFaxWithUnequalResolutionGetsItsShape","testALargeTIFFIsScaledStripByStrip","testStickerOutlinesAreDrawn","testRefusedAndDamagedPicturesAreNotRememberedAndTheHelperKeepsRunning","testPicturesDecodedTogetherKeepTheirOwnPixelsWithinOneHelper","testAKilledHelperIsReplacedAndThePictureArrives"],"PictureSample.swift":[]}
+          expected_by_file = {"AnimatedPictureProcessTests.swift":["testEveryFrameHasItsPixelsAndDelayInOrderBackwardsAndWithoutASession","testSessionsAreIndependentLimitedAndFreedWhenTheyEnd","testAnEndedSessionGivesItsMemoryBack","testAFilmThatCanNeverFitIsRefusedAndNotBusyForEver","testFramesAreConvertedToDisplayP3","testAFilmTooLargeToConvertIsRefusedAndStaysOpenWithoutTheMemoryForOpening","testOnlyOpeningAFilmNeedsTheMemoryForOpening","testOpenGIFsGiveTheMemoryForOpeningBack","testFilmsWaitingForMemoryDontBlockEachOther","testLongFilmsArePlayedAndFilmsOverTheLimitsAreRefused","testAWebPWithOneFrameIsShownLikeAnyOther","testCutAndDamagedFilmsNeverBecomeAStillPicture","testACancelledRequestAndAKilledHelperDontLoseTheFilm","testIdleWebPSessionsMakeRoom"],"ImageDecodeProcessTests.swift":["testPicturesComeThroughTheClient","testPicturesConvertToDisplayP3AndKeepTheDefaultBytes","testStickerOutlineUsesTheRequestedDisplayColorSpace","testAnUnknownColorSpaceProfileIsRefusedByTheHelper","testUnsupportedFormatsWithDisplayP3AreRefusedCleanly","testPicturesAreTurnedAndScaledAsAsked","testWindowsBitmapsThroughTheClient","testBitmapThumbnailRespectsPixelLimitsAndRowOrder","testBitmapBoundsAndFormatRestrictions","testCompressedBitmapRowsAndSkippedPixels","testCompressedBitmapBoundsAndRecovery","testBitmapLockdownPersistsInTheHelper","testEveryPageOfATIFFComesThroughTheClient","testAFaxWithUnequalResolutionGetsItsShape","testALargeTIFFIsScaledStripByStrip","testStickerOutlinesAreDrawn","testNanoSVGIsUprightAndUsesTheRequestedCanvas","testNanoSVGRejectsUntrustedTextAndUnsupportedOptionsWithoutLosingTheHelper","testRefusedAndDamagedPicturesAreNotRememberedAndTheHelperKeepsRunning","testPicturesDecodedTogetherKeepTheirOwnPixelsWithinOneHelper","testAKilledHelperIsReplacedAndThePictureArrives"],"PictureSample.swift":[],"TruevisionTargaProcessTests.swift":["testTGAFileThroughConfinedHelper","testTGAGrayscaleAndPackedRGB555ThroughConfinedHelper","testTGARejectsDamagedAndAmbiguousFiles","testTGALockdownPersistsInTheHelper"]}
+          stock_by_file = {"AnimatedPictureProcessTests.swift":["testEveryFrameHasItsPixelsAndDelayInOrderBackwardsAndWithoutASession","testSessionsAreIndependentLimitedAndFreedWhenTheyEnd","testAnEndedSessionGivesItsMemoryBack","testAFilmThatCanNeverFitIsRefusedAndNotBusyForEver","testFramesAreConvertedToDisplayP3","testAFilmTooLargeToConvertIsRefusedAndStaysOpenWithoutTheMemoryForOpening","testOnlyOpeningAFilmNeedsTheMemoryForOpening","testOpenGIFsGiveTheMemoryForOpeningBack","testFilmsWaitingForMemoryDontBlockEachOther","testLongFilmsArePlayedAndFilmsOverTheLimitsAreRefused","testAWebPWithOneFrameIsShownLikeAnyOther","testCutAndDamagedFilmsNeverBecomeAStillPicture","testACancelledRequestAndAKilledHelperDontLoseTheFilm","testIdleWebPSessionsMakeRoom"],"ImageDecodeProcessTests.swift":["testPicturesComeThroughTheClient","testPicturesConvertToDisplayP3AndKeepTheDefaultBytes","testStickerOutlineUsesTheRequestedDisplayColorSpace","testAnUnknownColorSpaceProfileIsRefusedByTheHelper","testUnsupportedFormatsWithDisplayP3AreRefusedCleanly","testPicturesAreTurnedAndScaledAsAsked","testWindowsBitmapsThroughTheClient","testBitmapThumbnailRespectsPixelLimitsAndRowOrder","testBitmapBoundsAndFormatRestrictions","testCompressedBitmapRowsAndSkippedPixels","testCompressedBitmapBoundsAndRecovery","testBitmapLockdownPersistsInTheHelper","testEveryPageOfATIFFComesThroughTheClient","testAFaxWithUnequalResolutionGetsItsShape","testALargeTIFFIsScaledStripByStrip","testStickerOutlinesAreDrawn","testNanoSVGIsUprightAndUsesTheRequestedCanvas","testNanoSVGRejectsUntrustedTextAndUnsupportedOptionsWithoutLosingTheHelper","testRefusedAndDamagedPicturesAreNotRememberedAndTheHelperKeepsRunning","testPicturesDecodedTogetherKeepTheirOwnPixelsWithinOneHelper","testAKilledHelperIsReplacedAndThePictureArrives"],"PictureSample.swift":[]}
           test_dir = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests")
           assert {p.name for p in test_dir.glob("*.swift")} == set(expected_by_file), sorted(p.name for p in test_dir.glob("*.swift"))
           expected = [n for names in expected_by_file.values() for n in names]
@@ -200,10 +200,10 @@ jobs:
           0583bd6027ebabb9659ea6de5e7948d89f52cdec6439bf88d11960df4ede5b27  .gitmodules
           6b56e5b5a31081d46a4b7c6d503c11235f37499486294c77753f8d25af0c520d  Resources/data/builtin-wallpaper-svg
           10dc05bb98cf8ae9291b086645c4ba6aa35cfeb2cddd0be72062b4914f90d52a  core-xprojects/loom-media/build.sh
-          7cb72a53e85c6de83f531fed834ff206ca38192e196530713506e9a7f0a5b6c7  packages/ImageDecodeXPC/Package.swift
-          c3fdee31a72c10e890e34507761822ebd63c6797027f2b4b61e021165c3e10cf  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          03f1c8d3928310480b547833d320c6f5ade7aa2e0e074a39ac79d75e945b64de  packages/ImageDecodeXPC/Package.swift
+          9d33355e787991ced6c4a6ce172402f4bb18d8222090e1dbe2668cfe13e705f1  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
           c5040e34bba7011a003e590c080a5097347a24bbe19e88ee156816b6a20c99b9  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/AnimatedPictureProcessTests.swift
-          fa2e88f7cb204fd995b8fac5e53d986559c9e262ad516f6ae6c0413d142c0eea  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          1180759a92f9f8b178bd8e11d356768eaab2e259f3d86382cc6a413ab379d528  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
           79c913410d7a0e511adf9decbca2b133dd83eaba1c39c4a7ea1ac3c6e01d2728  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/PictureSample.swift
           d5a773d2397cca8fab49aba24bbf221a5010e04e4d898fba306d0d25cf8bb6ba  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/TruevisionTargaProcessTests.swift
           HASHES
