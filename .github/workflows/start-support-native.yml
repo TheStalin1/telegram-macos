@@ -1,5 +1,5 @@
 # Fork-only native verification of the released application-support startup crash (launch #3884).
-name: Launch 3884 real Linux startup path verification
+name: Launch 3884 real Linux startup path verification after official API repair
 on:
   push:
     branches: [dot-start-support-native-ci]
@@ -12,7 +12,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      APP_SHA: d620541db7b3fb755039e6294b9dc10bb6c4fd66
+      APP_SHA: 8690ecb0485ff494886b2540c3f0193b1e23ed16
+      APP_TREE: 86df509ea3393128fa3ed6538c2d869af3a4810a
+      PUBLISHED_BASE_SHA: d620541db7b3fb755039e6294b9dc10bb6c4fd66
+      PUBLISHED_SHA: 9783d19e47de0cc91446a0019c0a0184c885c226
+      PUBLISHED_TREE: a18474e472fd6a361c53eb7fbeb83f1953e2170b
+      FIXED_API_BLOB: ef11aaa616ea31e5963839627eadd336dde7c4d0
       # Official public iOS fallback, immutable revision, not the private app gitlink.
       IOS_SHA: d97259c9d03100d284a1a1fe1da3428795872cfc
       RUSTUP_TOOLCHAIN: '1.100.0'
@@ -28,6 +33,46 @@ jobs:
           mkdir -p evidence
           { date -u; uname -a; cat /etc/os-release; df -h; free -h; nproc; } | tee evidence/machine.log
           printf 'TELEGRAM_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+      - name: Checkout exact published startup branch for identity only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: ${{ env.PUBLISHED_SHA }}
+          path: published
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 64
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /packages/TelegramHost/
+      - name: Verify published four-file delta and original patch identity
+        working-directory: published
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PUBLISHED_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$PUBLISHED_TREE"
+          git merge-base --is-ancestor "$PUBLISHED_BASE_SHA" "$PUBLISHED_SHA"
+          git diff --check "$PUBLISHED_BASE_SHA" "$PUBLISHED_SHA"
+          git diff --stat "$PUBLISHED_BASE_SHA" "$PUBLISHED_SHA" | tee ../evidence/published-diff.log
+          python3 - <<'PY' | tee -a ../evidence/published-diff.log
+          import os,subprocess
+          expected={'packages/TelegramHost/Sources/TelegramDesktop/main.swift': ('b57fad2355962c538501b2f7718dce05e0036d6b', 'ff3c15cd000f387d28f42f12278ae03959910793'), 'packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift': ('8c522244b38c8b896e6ab5f44443b07a6e780cac', 'ed510b58bbde5f2e46ec79a6493c326f9c477bc5'), 'packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift': ('9c8a7637343c9e97ebb4c93475ab6f18cc56748a', '7d5802f25f60c1f72653d3b8c7e1888a276f85b2'), 'packages/TelegramHost/Tests/TelegramTests/StartFolderTests.swift': (None, '845cf6598b702fa5d2c99fe549ffb53cd0e7fc9a')}
+          base,head=os.environ['PUBLISHED_BASE_SHA'],os.environ['PUBLISHED_SHA']
+          def git(*args): return subprocess.check_output(['git',*args],text=True).strip()
+          assert set(git('diff','--name-only',base,head).splitlines())==set(expected)
+          for path,(old,new) in expected.items():
+              if old is None:
+                  assert subprocess.run(['git','cat-file','-e',base+':'+path],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0,path
+              else:
+                  assert git('rev-parse',base+':'+path)==old,path
+              assert git('rev-parse',head+':'+path)==git('hash-object',path)==new,path
+          lines=[line.split('\t') for line in git('diff','--numstat',base,head).splitlines()]
+          production=sum(int(a)-int(d) for a,d,p in lines if '/Sources/' in p)
+          total=sum(int(a)-int(d) for a,d,p in lines)
+          assert (production,total)==(7,32),(production,total)
+          print('Verified exact already-published source/test change, net lines:',production,total)
+          PY
+          test -z "$(git status --porcelain --untracked-files=no)"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TelegramMessenger/telegram-macos
@@ -41,6 +86,14 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          test "$(git hash-object packages/ApiCredentials/Sources/ApiCredentials/Config.swift)" = "$FIXED_API_BLOB"
+          grep -Fx '    public static var ownFolder: URL?' packages/ApiCredentials/Sources/ApiCredentials/Config.swift
+          test "$(git hash-object packages/OnDeviceSpeech/Sources/OnDeviceSpeech/SpeechModels.swift)" = 83cc7590b63694abb62feba985fdc4031b9dacf7
+          test "$(git hash-object packages/TelegramHost/Package.swift)" = 8ec762701e820e4f581a12d30f42a9f339c23aea
+          test "$(git hash-object packages/TelegramHost/build.py)" = 74926cdf54c17d0a188d5e2d5936687dd8309fae
+          test "$(git hash-object packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift)" = 9f889633d679d29b3c6bb2e5bb0a0d36ce8eefca
+          echo "Official current API repair present; no stand-in and no extra patch."
           { git rev-parse HEAD; git show -s --format=%s HEAD; git ls-tree HEAD packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tg_owt submodules/tgcalls submodules/tlottie submodules/telegram-ios; } | tee ../evidence/app-pins.log
           for f in packages/TelegramHost/build.py packages/TelegramHost/Package.swift packages/TelegramHost/Sources/TelegramDesktop/main.swift packages/TelegramHost/Sources/TelegramStart/StartAccounts.swift packages/TelegramHost/Sources/TelegramStart/TelegramStart.swift; do
             printf '%s %s\n' "$(git hash-object "$f")" "$f"
@@ -255,6 +308,7 @@ jobs:
         if: always() && hashFiles('evidence/host-build-test.exit') != ''
         run: |
           set -euo pipefail
+          set +e
           python3 - <<'PY' | tee evidence/native-result.log
           import pathlib,re,sys
           p=pathlib.Path('evidence')
@@ -284,13 +338,19 @@ jobs:
               print('BLOCKED: expected named native outcomes are incomplete or not passing.')
           sys.exit(0 if rc==0 and valid else 1)
           PY
+          verdict=${PIPESTATUS[0]}
+          set -e
           cat evidence/native-result.log >> "$GITHUB_STEP_SUMMARY"
+          exit "$verdict"
       - name: Verify source remains stock except expressly supplied startup fix
         if: always() && hashFiles('evidence/patch-stat.log') != ''
         working-directory: app
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          test "$(git rev-parse :packages/ApiCredentials/Sources/ApiCredentials/Config.swift)" = "$FIXED_API_BLOB"
+          test "$(git hash-object packages/ApiCredentials/Sources/ApiCredentials/Config.swift)" = "$FIXED_API_BLOB"
           git diff --exit-code --ignore-submodules=all
           git diff --cached --check
           cat > ../evidence/expected-paths.txt <<'EOF'
@@ -327,6 +387,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: launch3884-start-support-native
+          name: launch3884-start-support-native-current-8690ecb
           path: evidence/
           if-no-files-found: error
