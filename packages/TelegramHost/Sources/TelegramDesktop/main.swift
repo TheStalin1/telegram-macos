@@ -31,7 +31,7 @@ func takeFlag(_ name: String) -> Bool {
     return arguments.count < count
 }
 
-let folder = take("--root").map { URL(fileURLWithPath: $0) } ?? TelegramStart.home
+let root = take("--root")
 let screen = take("--open")
 let sample = take("--sample")
 let peer = take("--peer").flatMap(Int.init)
@@ -43,6 +43,7 @@ var windowButtons: CGPoint?
 func report(_ message: String) { FileHandle.standardError.write(Data((message + "\n").utf8)) }
 
 do {
+    let folder = try root.map { URL(fileURLWithPath: $0) } ?? TelegramStart.home
     #if os(macOS)
     Platform.install(MacPlatform(input: WindowInput.start()))
     windowButtons = CGPoint(x: 19, y: 19)
