@@ -217,6 +217,30 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(try page(shows: title).contains("Log in by phone number"))
     }
 
+    func testAStorageExceptionPickedFromTheModalIsKeptForTheNextStart() throws {
+        let screen = ["--sample", folder.path, "--open", "storage.exceptions"]
+        let picker = ["--tap", "add", "--wait", "5"]
+        let add = "Add Private Chat", remove = "Delete All Exceptions", peer = "7770002", name = "Alice Cooper"
+        func open(_ steps: [String] = [], wait: Int = 8) throws -> [[String: Any]] {
+            let tree = folder.appendingPathComponent("tree.json")
+            if FileManager.default.fileExists(atPath: tree.path) { try FileManager.default.removeItem(at: tree) }
+            let result = try run(["--day", "--wait", String(wait)] + screen + steps)
+            XCTAssertEqual(result.status, 0, result.log)
+            return result.elements
+        }
+        func hasID(_ id: String, _ elements: [[String: Any]]) -> Bool { elements.contains { $0["id"] as? String == id } }
+        let initial = try texts(open(wait: 15))
+        XCTAssertTrue(initial.contains(add) && !initial.contains(remove), "\(initial)")
+        let choices = try open(picker)
+        XCTAssertTrue(hasID("peer:" + peer, choices) && texts(choices).contains(name), "\(texts(choices))")
+        let cancelled = try texts(open(picker + ["--key", "escape", "--wait", "3"]))
+        XCTAssertTrue(cancelled.contains(add) && !cancelled.contains(remove), "\(cancelled)")
+        let selected = try open(picker + ["--tap", "peer:" + peer, "--wait", "5"])
+        XCTAssertTrue(hasID(peer, selected) && texts(selected).isSuperset(of: [add, name, "Never", remove]), "\(texts(selected))")
+        let restored = try open()
+        XCTAssertTrue(hasID(peer, restored) && texts(restored).isSuperset(of: [add, name, "Never", remove]), "\(texts(restored))")
+    }
+
     func testAnOpenedAccountShowsItsSettings() throws {
         for _ in 0 ..< 2 {
             XCTAssertTrue(try page("--sample", folder.path, "--open", "settings.notifications", shows: "Private Chats").contains("Show Message Text"))
@@ -232,5 +256,39 @@ final class ScreensTests: XCTestCase {
     func testAChatOpensBesideTheListWithItsMessagesAndItsField() throws {
         let page = try page("--sample", folder.path, "--open", "chat.screen", "--peer", "7770002", shows: "Quarterly Report.pdf")
         XCTAssertTrue(page.isSuperset(of: ["The report", "Write a message...", "Saved Messages"]), "\(page)")
+    }
+
+    func testAChosenWallpaperIsKeptForTheNextStart() throws {
+        let picker = ["--sample", folder.path, "--day", "--open", "wallpaper.picker", "--wait", "10"]
+        let preview = ["--tap", "accent", "--wait", "3"]
+        func capture(_ steps: [String] = []) throws -> [[String: Any]] {
+            let tree = folder.appendingPathComponent("tree.json")
+            if FileManager.default.fileExists(atPath: tree.path) { try FileManager.default.removeItem(at: tree) }
+            let result = try run(picker + steps)
+            XCTAssertEqual(result.status, 0, result.log)
+            XCTAssertFalse(result.elements.isEmpty, result.log)
+            return result.elements
+        }
+        func accent(_ elements: [[String: Any]]) throws -> (label: String, selected: Bool) {
+            let index = try XCTUnwrap(elements.firstIndex { $0["id"] as? String == "accent" && $0["visible"] as? Bool == true })
+            let depth = try XCTUnwrap(elements[index]["depth"] as? Int)
+            let label = try XCTUnwrap(elements[index]["label"] as? String)
+            // The local accent tile has a color rectangle and no thumbnail. Its only image is the selection checkmark.
+            let children = elements.dropFirst(index + 1).prefix { ($0["depth"] as? Int ?? -1) > depth }
+            return (label, children.contains { $0["kind"] as? String == "image" && $0["visible"] as? Bool == true })
+        }
+        let before = try accent(capture())
+        XCTAssertFalse(before.selected)
+        XCTAssertFalse(before.label.isEmpty)
+
+        let opened = try capture(preview)
+        let ids = Set(opened.filter { $0["visible"] as? Bool == true }.compactMap { $0["id"] as? String })
+        XCTAssertTrue(ids.isSuperset(of: ["chat-preview", "apply"]), "\(ids)")
+
+        let applied = try capture(preview + ["--tap", "apply", "--wait", "3"])
+        XCTAssertFalse(applied.contains { $0["id"] as? String == "apply" && $0["visible"] as? Bool == true })
+        let after = try accent(capture())
+        XCTAssertEqual(after.label, before.label)
+        XCTAssertTrue(after.selected, "The chosen wallpaper must be selected after a new app process")
     }
 }
