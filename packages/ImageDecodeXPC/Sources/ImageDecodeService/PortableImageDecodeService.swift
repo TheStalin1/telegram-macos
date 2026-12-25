@@ -26,7 +26,8 @@ enum PortableImageDecodeService {
         case .automatic where ImageDecodeWorkingSet.hasRasterHeader(request.source): return try tiff(request, workingSet: workingSet, isCancelled: isCancelled)
         case .automatic, .webP, .pluginPNG, .pluginJPEG: return try picture(request, workingSet: workingSet)
         case .stickerThumbnail: return try outline(request, workingSet: workingSet)
-        case .svg, .svgNano, .svgPrepared, .svgSlots: return nil
+        case .svgNano: return try PortableSvgNano.reply(to: request, workingSet: workingSet)
+        case .svg, .svgPrepared, .svgSlots: return nil
         }
     }
 
