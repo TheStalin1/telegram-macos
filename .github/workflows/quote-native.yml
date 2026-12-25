@@ -1,0 +1,267 @@
+name: InputTextView actual engine-backed native parity
+on:
+  push:
+    branches: [dot-quote-split-native-ci]
+    paths: [.github/workflows/quote-native.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-parity:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-quote-split-native-ci' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      APP_SHA: 0498fea1826b886a5b920b3b8b2284fbcce346dc
+      BASE_SHA: 56e2588f3f62de84999985534be58fe8e3891360
+      CANDIDATE_TREE: 09d0720acb6c1cfcc4d5ed3ece2688e35fa705c6
+      EXPECTED_OLD: '{"packages/InputTextView/Sources/CaptionText/LoomCaptionSpans.swift":"a881c6060d312ca5ac08d4dcd6ed5dfb8daa7327","packages/InputTextView/Sources/InputTextView/FoldingTextQuoteLayer.swift":"944d95423ae83861370337d86bee87899439f456","packages/InputTextView/Tests/InputTextViewModelTests/LoomCaptionContentSpansTests.swift":"cbec0d26d39a71cc105fb9f32f8d03636a9c8cc1"}'
+      EXPECTED_NEW: '{"packages/InputTextView/Sources/CaptionText/LoomCaptionSpans.swift":"d5eec27dbd0915f1ea3ddc80ea8e5c5d8309ad83","packages/InputTextView/Sources/InputTextView/FoldingTextQuoteLayer.swift":"1f22bd436bd581b028c6205608e5704cd8fa497d","packages/InputTextView/Tests/InputTextViewModelTests/LoomCaptionContentSpansTests.swift":"152accfbd0ae5438309b452513fe1aad3b0c8ad7"}'
+      DICTATOR_SHA: f780baafd3a8a3a650ea7763d68de0058f640b03
+      LOOM_SHA: 2f937cd393fc6c60fe5b44897e75e08e717b80ac
+      IOS_SHA: d97259c9d03100d284a1a1fe1da3428795872cfc
+      MTPROTO_SHA: 21baadcd1cf22e088d8310c0d86767efb5abff77
+      WIDGET_SHA: 2af83247afa3e645f0c8d324b1564911dc63653d
+      RUSTUP_TOOLCHAIN: '1.96.1'
+      CARGO_BUILD_JOBS: '3'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      LANGUAGE: en
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: ${{ env.APP_SHA }}
+          path: app
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 64
+      - name: Install native dependencies
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          { df -h; free -h; nproc; } | tee evidence/machine.log
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libfreetype6-dev fonts-dejavu-core fonts-noto-color-emoji dbus-x11 xauth xvfb libsecret-1-dev
+          rustup toolchain install 1.96.1 --profile minimal
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
+        with:
+          swift-version: '6.4.4'
+      - name: Verify genuine public source and exact submodules
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse HEAD:third-party/widget-sandbox)" = "$WIDGET_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$APP_SHA"
+          git diff --check "$BASE_SHA" "$APP_SHA"
+          git diff --stat "$BASE_SHA" "$APP_SHA" | tee ../evidence/diff.log
+          python3 - <<'PY'
+          import os, json, subprocess
+          from pathlib import Path
+          old, new = (json.loads(os.environ[k]) for k in ('EXPECTED_OLD', 'EXPECTED_NEW'))
+          base, candidate = os.environ['BASE_SHA'], os.environ['APP_SHA']
+          def git(*args): return subprocess.check_output(['git', *args], text=True).strip()
+          expected = {'packages/InputTextView/Sources/CaptionText/LoomCaptionSpans.swift','packages/InputTextView/Sources/InputTextView/FoldingTextQuoteLayer.swift','packages/InputTextView/Tests/InputTextViewModelTests/LoomCaptionContentSpansTests.swift'}
+          assert set(old) == set(new) == expected, (old,new)
+          assert set(git('diff','--name-only',base,candidate).splitlines())==expected
+          for p in expected:
+              assert git('rev-parse',base+':'+p)==old[p] and git('rev-parse',candidate+':'+p)==new[p], p
+              assert git('hash-object',p)==new[p], p
+          production = [line.split('\t') for line in git('diff','--numstat',base,candidate).splitlines() if '/Sources/' in line]
+          assert sum(int(x[0])-int(x[1]) for x in production)<0, production
+          print('exact three reviewed product/test blobs; real net production line reduction')
+          PY
+          paths=(packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tg_owt submodules/tgcalls submodules/tlottie)
+          git submodule update --init -- "${paths[@]}"
+          for p in "${paths[@]}"; do
+            test "$(git -C "$p" rev-parse HEAD)" = "$(git rev-parse HEAD:"$p")"
+            test "$(git -C "$p" rev-parse HEAD)" = "$(git rev-parse "$BASE_SHA":"$p")"
+            printf '%s %s\n' "$p" "$(git -C "$p" rev-parse HEAD)" | tee -a ../evidence/pins.log
+          done
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          printf 'app private iOS gitlink %s\n' "$(git rev-parse HEAD:submodules/telegram-ios)" | tee -a ../evidence/pins.log
+          printf 'official public iOS fallback %s\n' "$IOS_SHA" | tee -a ../evidence/pins.log
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin --no-checkout https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach "$IOS_SHA"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_SHA"
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          for p in third-party/mtproto-engine third-party/td/td; do
+            test "$(git -C submodules/telegram-ios/"$p" rev-parse HEAD)" = "$(git -C submodules/telegram-ios rev-parse HEAD:"$p")"
+            printf '%s %s\n' "$p" "$(git -C submodules/telegram-ios/"$p" rev-parse HEAD)" | tee -a ../evidence/pins.log
+          done
+          test "$(git -C submodules/telegram-ios/third-party/mtproto-engine rev-parse HEAD)" = "$MTPROTO_SHA"
+          { swift --version; rustc -Vv; cargo --version; uname -a; } | tee ../evidence/toolchain.log
+          grep -F 'Swift version 6.4.4' ../evidence/toolchain.log
+          grep -F 'x86_64' ../evidence/toolchain.log
+          printf 'TELEGRAM_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+      - name: Stage actual TelegramEngine and native Rust engine
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" 2>&1 | tee ../evidence/stage.log
+          test -s "$TELEGRAM_ENGINE/Package.swift"
+          # Official staging README permits removing the downloaded Lean cache after successful stage.
+          if [ -d "$TELEGRAM_ENGINE/cache/lean-4.36.0" ]; then rm -rf "$TELEGRAM_ENGINE/cache/lean-4.36.0"; fi
+          (cd "$TELEGRAM_ENGINE"; cargo build --release --locked --manifest-path native/Cargo.toml) 2>&1 | tee ../evidence/rust.log
+          test -s "$TELEGRAM_ENGINE/native/target/release/libclient_native.a"
+          sha256sum "$TELEGRAM_ENGINE/native/target/release/libclient_native.a" "$TELEGRAM_ENGINE/native/Cargo.lock" | tee ../evidence/engine.sha256
+      - name: Build genuine native calls engine
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B core-xprojects/calls/calls.py core-xprojects/calls/build --arch x64 --jobs 3 2>&1 | tee ../evidence/calls.log
+          lib="$PWD/core-xprojects/calls/build/x64/lib"
+          test -s "$lib/libcall_engine.so"; test -s "$lib/libcall_parts.so"
+          sha256sum "$lib/libcall_engine.so" "$lib/libcall_parts.so" | tee ../evidence/calls.sha256
+          LD_LIBRARY_PATH="$lib:${LD_LIBRARY_PATH:-}" ldd "$lib/libcall_engine.so" | tee ../evidence/calls-ldd.log
+          ! grep -F 'not found' ../evidence/calls-ldd.log
+          printf 'CLIENT_CALLS_LIBRARY=%s\n' "$lib" >> "$GITHUB_ENV"
+          printf 'LD_LIBRARY_PATH=%s\n' "$lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Require actual engine-backed InputTextView and actual model test source graph
+        working-directory: app
+        run: |
+          set -euo pipefail
+          swift package --package-path packages/InputTextView --manifest-cache none dump-package > ../evidence/package.json
+          swift package --package-path packages/InputTextView --manifest-cache none describe --type json > ../evidence/targets.json
+          python3 - <<'PYTHON'
+          import json, pathlib, re
+          r=pathlib.Path('packages/InputTextView')
+          j=json.loads(pathlib.Path('../evidence/package.json').read_text())
+          expected={'CaptionText', 'InputTextView', 'InputTextViewModelTests', 'CaptionTextTests', 'RichTextPasteCoreTests', 'MessageSelectionTests'}
+          assert expected <= {x['name'] for x in j['targets']}, j['targets']
+          d=json.loads(pathlib.Path('../evidence/targets.json').read_text())
+          targets={t['name']:t for t in d['targets']}
+          assert 'LoomCaptionContentSpansTests.swift' in targets['InputTextViewModelTests']['sources']
+          assert 'LoomInputControlMeasureTests.swift' not in targets['InputTextViewModelTests']['sources'], 'Unexpected non-Linux tests'
+          selected=['InputTextViewModelTests','CaptionTextTests','RichTextPasteCoreTests','MessageSelectionTests']
+          names=[]
+          for target in selected:
+              part=targets[target]
+              for name in part['sources']:
+                  p=r/part['path']/name
+                  names+=re.findall(r'\bfunc\s+(test\w+)\s*\(',p.read_text())
+          assert len(names)==len(set(names))==74, (len(names), names)
+          assert {'testQuoteSectionsMatchTheAttributedSplit','testSpanContentBuildsRunsLinksBlocksAndSurface','testSectionsSplitAtQuotesAndDropOneNewline','testAQuoteMakesRoomAndKeepsItsTextInside'} <= set(names)
+          pathlib.Path('../evidence/expected-tests.txt').write_text('\n'.join(sorted(names))+'\n')
+          print('Official shared input target + all four real Linux test targets; 74 source test names.')
+          PYTHON
+          set +e
+          python3 -B tools/lint-deps --ci 2>&1 | tee ../evidence/candidate-lint-deps.log
+          dep=${PIPESTATUS[0]}
+          python3 -B tools/lint-swift-size --ci 2>&1 | tee ../evidence/candidate-lint-size.log
+          size=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$dep" > ../evidence/candidate-lint-deps.exit
+          printf '%s\n' "$size" > ../evidence/candidate-lint-size.exit
+          df -h | tee ../evidence/disk-before-native.log
+      - name: Actual Linux complete candidate package tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/input-text"
+          set +e
+          xvfb-run -a swift test --package-path packages/InputTextView --scratch-path "$scratch" --manifest-cache none --jobs 3 2>&1 | tee ../evidence/candidate.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > ../evidence/candidate.exit
+          swift test list --skip-build --package-path packages/InputTextView --scratch-path "$scratch" --manifest-cache none > ../evidence/candidate-list.log 2>&1
+          cat ../evidence/candidate-list.log
+          grep -F 'testQuoteSectionsMatchTheAttributedSplit' ../evidence/candidate-list.log
+          grep -E 'Test Case .*testQuoteSectionsMatchTheAttributedSplit.* passed' ../evidence/candidate.log
+          grep -E 'Test Case .*testSpanContentBuildsRunsLinksBlocksAndSurface.* passed' ../evidence/candidate.log
+      - name: Restore only the two exact original production files, retain identical expanded test
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git restore --source="$BASE_SHA" --worktree -- packages/InputTextView/Sources/CaptionText/LoomCaptionSpans.swift packages/InputTextView/Sources/InputTextView/FoldingTextQuoteLayer.swift
+          python3 - <<'PYTHON'
+          import os, json, subprocess
+          old, new = (json.loads(os.environ[k]) for k in ('EXPECTED_OLD','EXPECTED_NEW'))
+          test='packages/InputTextView/Tests/InputTextViewModelTests/LoomCaptionContentSpansTests.swift'
+          def git(*args): return subprocess.check_output(['git',*args],text=True).strip()
+          assert git('diff','--name-only','--ignore-submodules=all',os.environ['BASE_SHA']).splitlines()==[test]
+          for path, digest in old.items(): assert git('hash-object',path)==(new[path] if path==test else digest), path
+          PYTHON
+          set +e
+          python3 -B tools/lint-deps --ci 2>&1 | tee ../evidence/baseline-lint-deps.log
+          dep=${PIPESTATUS[0]}
+          python3 -B tools/lint-swift-size --ci 2>&1 | tee ../evidence/baseline-lint-size.log
+          size=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$dep" > ../evidence/baseline-lint-deps.exit
+          printf '%s\n' "$size" > ../evidence/baseline-lint-size.exit
+      - name: Actual Linux complete original package with the same expanded test
+        working-directory: app
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/input-text"
+          set +e
+          xvfb-run -a swift test --package-path packages/InputTextView --scratch-path "$scratch" --manifest-cache none --jobs 3 2>&1 | tee ../evidence/baseline.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "$rc" > ../evidence/baseline.exit
+          swift test list --skip-build --package-path packages/InputTextView --scratch-path "$scratch" --manifest-cache none > ../evidence/baseline-list.log 2>&1
+          cat ../evidence/baseline-list.log
+          grep -E 'Test Case .*testQuoteSectionsMatchTheAttributedSplit.* passed' ../evidence/baseline.log
+          grep -E 'Test Case .*testSpanContentBuildsRunsLinksBlocksAndSurface.* passed' ../evidence/baseline.log
+      - name: Compare all actual tests and lint results, no false green
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import difflib, os, re
+          from pathlib import Path
+          p=Path('../evidence')
+          expected=set((p/'expected-tests.txt').read_text().splitlines())
+          all_results={}
+          for phase in ('candidate','baseline'):
+              log=(p/f'{phase}.log').read_text()
+              discovery=(p/f'{phase}-list.log').read_text()
+              discovered=re.findall(r'/(test\w+)\s*$',discovery,re.MULTILINE)
+              assert len(discovered)==len(set(discovered)) and set(discovered)==expected, (phase, discovered)
+              outcomes={}
+              for full,status in re.findall(r"Test Case '([^']+)' (passed|failed|skipped)\b",log):
+                  name=re.split(r'[./]',full)[-1]
+                  assert name not in outcomes, (phase, name)
+                  outcomes[name]=status
+              assert set(outcomes)==expected, (phase,expected-set(outcomes),set(outcomes)-expected)
+              assert re.search(r'Executed 74 tests, with \d+ failures', log), (phase,'total XCTest count missing')
+              assert outcomes['testQuoteSectionsMatchTheAttributedSplit']=='passed'
+              assert outcomes['testSpanContentBuildsRunsLinksBlocksAndSurface']=='passed'
+              counts={status:sum(v==status for v in outcomes.values()) for status in ('passed','failed','skipped')}
+              actual_code=int((p/f'{phase}.exit').read_text())
+              assert (actual_code==0)==(counts['failed']==0), (phase,actual_code,counts)
+              print(phase,'actual',counts,'test command exit',actual_code)
+              print('non-pass',[(n,v) for n,v in outcomes.items() if v!='passed'])
+              all_results[phase]=outcomes
+          differences=[(n,all_results['baseline'][n],v) for n,v in all_results['candidate'].items() if v!=all_results['baseline'][n]]
+          assert not differences,differences
+          lint_clean=True
+          for lint in ('lint-deps','lint-size'):
+              exits={q:int((p/f'{q}-{lint}.exit').read_text()) for q in ('candidate','baseline')}
+              print(lint,'actual exits',exits)
+              if any(exits.values()):
+                  lint_clean=False
+                  print('\n'.join(difflib.unified_diff((p/f'baseline-{lint}.log').read_text().splitlines(),(p/f'candidate-{lint}.log').read_text().splitlines(),fromfile='baseline',tofile='candidate')))
+          summary='Actual engine-backed Linux InputTextView: candidate and exact stock production with same expanded test have identical outcomes: '+str({status:sum(v==status for v in all_results['candidate'].values()) for status in ('passed','failed','skipped')})+'; dependency and Swift-size lints '+('green' if lint_clean else 'NOT green (see actual logs)').strip()
+          print(summary)
+          (p/'verdict.txt').write_text(summary+'\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write(summary+'\n')
+          assert all(v=='passed' for v in all_results['candidate'].values()), 'Not all actual tests passed; check matching stock failures/skips.'
+          assert lint_clean, 'Lint failed in candidate or original; see exact diagnostic diff.'
+          PYTHON
+          git restore --source="$APP_SHA" --worktree -- packages/InputTextView/Sources/CaptionText/LoomCaptionSpans.swift packages/InputTextView/Sources/InputTextView/FoldingTextQuoteLayer.swift
+          test -z "$(git status --porcelain --untracked-files=no --ignore-submodules=all)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-inputtext-quote-evidence
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
