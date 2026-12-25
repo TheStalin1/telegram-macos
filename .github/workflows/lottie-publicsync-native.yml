@@ -1,4 +1,5 @@
-name: LottiePlayer actual public-synced engine-backed native parity
+name: LottiePlayer PR4090 current engine-backed native parity
+# Actual Swift 6.4.4, unchanged official Lottie graph; no unrelated manifest repairs or overlays.
 on:
   push:
     branches: [dot-lottieplayer-publicsync-native-ci]
@@ -12,13 +13,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      APP_SHA: 434838905f014a258fdb101cb87798089b6d064e
-      BASE_SHA: 6636e723527f3933f3126558e74027c7a5b1ec29
-      CANDIDATE_TREE: e2762c7cdfa62f5f02098aec90d66bfe695fa34f
+      APP_SHA: c514fd219e41ab8df32aa7be661da56d8e796010
+      APP_TREE: 4e748855301f922020dece73fe0ebe076835ffd1
+      PUBLISHED_SHA: 434838905f014a258fdb101cb87798089b6d064e
+      PUBLISHED_BASE_SHA: 6636e723527f3933f3126558e74027c7a5b1ec29
+      PUBLISHED_LOOM_SHA: dc33579ab04b3bd7c2ab9423b738fe1328190179
+      BASE_SHA: c514fd219e41ab8df32aa7be661da56d8e796010
+      PUBLISHED_TREE: e2762c7cdfa62f5f02098aec90d66bfe695fa34f
       EXPECTED_OLD: '{"packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift":"e22445ab8dcda60f4fe68b6766136cacd58306a6","packages/LottiePlayer/Tests/LottiePlayerTests/LottiePlayerStateTests.swift":"0796a138c1ba55f58ef9bee70aa2684c7ba09b75","packages/LottiePlayer/Tests/LottiePlayerTests/LottieFrameBytesTests.swift":"49c25a4eb4ecacbeaee8a79ef324542170d7cf08"}'
       EXPECTED_NEW: '{"packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift":"4db2d598ea223b37aa67cb307c8cef8b5d5f91d8","packages/LottiePlayer/Tests/LottiePlayerTests/LottiePlayerStateTests.swift":"b6c428620148d294fea321e0bebd57bafce19a99","packages/LottiePlayer/Tests/LottiePlayerTests/LottieFrameBytesTests.swift":"aec7f0350a6c3ab5228ef7aa2ec542f58669e18a"}'
       DICTATOR_SHA: f780baafd3a8a3a650ea7763d68de0058f640b03
-      LOOM_SHA: dc33579ab04b3bd7c2ab9423b738fe1328190179
+      LOOM_SHA: 3215d85c8e4734ede3774e7c03cc29572621ed37
       IOS_SHA: d97259c9d03100d284a1a1fe1da3428795872cfc
       MTPROTO_SHA: 21baadcd1cf22e088d8310c0d86767efb5abff77
       WIDGET_SHA: 2af83247afa3e645f0c8d324b1564911dc63653d
@@ -27,74 +32,104 @@ jobs:
       CANDIDATE_TEST_COUNT: '78'
       CANDIDATE_PLAYER_TEST_COUNT: '42'
       CANDIDATE_FRAME_TEST_COUNT: '36'
-      RUSTUP_TOOLCHAIN: '1.96.1'
+      RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_BUILD_JOBS: '3'
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       LANGUAGE: en
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Create native evidence directory
+        run: mkdir -p evidence
+      - name: Checkout exact published PR4090 for verification only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TheStalin1/telegram-macos
+          ref: ${{ env.PUBLISHED_SHA }}
+          path: published
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 64
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /packages/LottiePlayer/
+      - name: Verify published three-file changes and net code deletion
+        working-directory: published
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PUBLISHED_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$PUBLISHED_TREE"
+          git merge-base --is-ancestor "$PUBLISHED_BASE_SHA" "$PUBLISHED_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$PUBLISHED_LOOM_SHA"
+          test "$(git rev-parse "$PUBLISHED_BASE_SHA:packages/Loom")" = "$PUBLISHED_LOOM_SHA"
+          git diff --check "$PUBLISHED_BASE_SHA" "$PUBLISHED_SHA"
+          git diff --stat "$PUBLISHED_BASE_SHA" "$PUBLISHED_SHA" | tee ../evidence/published-diff.log
+          python3 - <<'PY'
+          import os,json,subprocess
+          def git(*a): return subprocess.check_output(['git',*a],text=True).strip()
+          base,head=os.environ['PUBLISHED_BASE_SHA'],os.environ['PUBLISHED_SHA']
+          old=json.loads(os.environ['EXPECTED_OLD']);new=json.loads(os.environ['EXPECTED_NEW'])
+          assert set(old)==set(new)==set(git('diff','--name-only',base,head).splitlines())
+          for path in old:
+              assert git('rev-parse',base+':'+path)==old[path],path
+              assert git('rev-parse',head+':'+path)==git('hash-object',path)==new[path],path
+          for path,digest in {'packages/LottiePlayer/Package.swift':os.environ['MANIFEST_BLOB'],'packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift':'c0613572be0efb75cc26308d16d71327e2b1ae25'}.items():
+              assert git('rev-parse',base+':'+path)==git('rev-parse',head+':'+path)==git('hash-object',path)==digest,path
+          lines=[line.split('\t') for line in git('diff','--numstat',base,head).splitlines()]
+          source=sum(int(a)-int(d) for a,d,p in lines if '/Sources/' in p);total=sum(int(a)-int(d) for a,d,p in lines)
+          assert source==-50,(source,total)
+          print('Verified exact published three files; accepted fixture genuinely included, net production/overall lines',source,total)
+          PY
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Checkout complete frozen current official source (no overlays)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/telegram-macos
           ref: ${{ env.APP_SHA }}
           path: app
           persist-credentials: false
           submodules: false
-          fetch-depth: 64
+          fetch-depth: 1
       - name: Install native dependencies
         run: |
           set -euo pipefail
-          mkdir evidence
+          mkdir -p evidence
           { df -h; free -h; nproc; } | tee evidence/machine.log
           sudo apt-get update
           sudo apt-get install -y ca-certificates git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libfreetype6-dev fonts-dejavu-core fonts-noto-color-emoji dbus-x11 xauth xvfb libsecret-1-dev
-          rustup toolchain install 1.96.1 --profile minimal
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
       - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
         with:
           swift-version: '6.4.4'
-      - name: Verify genuine public source and exact submodules
+      - name: Verify current genuine official source, unchanged Lottie originals and engine inputs
         working-directory: app
         run: |
           set -euo pipefail
           git config --global url.https://github.com/.insteadOf git@github.com:
           test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
           test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
           test "$(git rev-parse HEAD:third-party/widget-sandbox)" = "$WIDGET_SHA"
-          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
-          git merge-base --is-ancestor "$BASE_SHA" "$APP_SHA"
-          git diff --check "$BASE_SHA" "$APP_SHA"
-          git diff --stat "$BASE_SHA" "$APP_SHA" | tee ../evidence/diff.log
-          python3 - <<'PY'
-          import os, json, subprocess
-          from pathlib import Path
-          old, new = (json.loads(os.environ[k]) for k in ('EXPECTED_OLD', 'EXPECTED_NEW'))
-          base, candidate = os.environ['BASE_SHA'], os.environ['APP_SHA']
-          def git(*args): return subprocess.check_output(['git', *args], text=True).strip()
-          expected = {'packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift','packages/LottiePlayer/Tests/LottiePlayerTests/LottiePlayerStateTests.swift','packages/LottiePlayer/Tests/LottiePlayerTests/LottieFrameBytesTests.swift'}
-          assert set(old) == set(new) == expected, (old,new)
-          assert set(git('diff','--name-only',base,candidate).splitlines())==expected
-          for p in expected:
-              assert git('rev-parse',base+':'+p)==old[p] and git('rev-parse',candidate+':'+p)==new[p], p
-              assert git('hash-object',p)==new[p], p
-          manifest='packages/LottiePlayer/Package.swift'
-          assert git('rev-parse',base+':'+manifest)==git('rev-parse',candidate+':'+manifest)==git('hash-object',manifest)==os.environ['MANIFEST_BLOB']
-          # Accepted #3922 fixture is genuinely part of both public-based commits. No overlay.
-          fixture='packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift'
-          assert git('rev-parse',base+':'+fixture)==git('rev-parse',candidate+':'+fixture)==git('hash-object',fixture)=='c0613572be0efb75cc26308d16d71327e2b1ae25'
-          for path, digest in {
-              'submodules/telegram-ios':'32c67f0439d687ab81fb288ec40ca7df5f9d5e8b',
-              'submodules/tlottie':'92df98dc209bc39b1e567ec74a8c86a0af5239de',
-              'tools/engine/native/Cargo.lock':'4d90ab040baccf6c66c467637841d2325a988545',
-              'tools/engine/Patches/engine.patch':'fa1e30b5198c5a6ba0700e762909fc1115ecb84d',
-              'tools/engine/Package.swift':'0e7d0c138e3a954dab46c05fe649f66c8a8a2cee',
-          }.items():
-              assert git('rev-parse',base+':'+path)==git('rev-parse',candidate+':'+path)==digest,path
+          test "$(git rev-parse HEAD:tools/agent-harness)" = "$DICTATOR_SHA"
+          python3 - <<'PY' | tee ../evidence/current-source.log
+          import json,os,subprocess
+          def git(*a): return subprocess.check_output(['git',*a],text=True).strip()
+          old=json.loads(os.environ['EXPECTED_OLD'])
+          unchanged={
+           'packages/LottiePlayer/Package.swift':os.environ['MANIFEST_BLOB'],
+           'packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift':'c0613572be0efb75cc26308d16d71327e2b1ae25',
+           'submodules/telegram-ios':'32c67f0439d687ab81fb288ec40ca7df5f9d5e8b',
+           'submodules/tlottie':'92df98dc209bc39b1e567ec74a8c86a0af5239de',
+           'tools/engine/native/Cargo.lock':'4d90ab040baccf6c66c467637841d2325a988545',
+           'tools/engine/Patches/engine.patch':'fa1e30b5198c5a6ba0700e762909fc1115ecb84d',
+           'tools/engine/Package.swift':'0e7d0c138e3a954dab46c05fe649f66c8a8a2cee',
+          }
+          for path,digest in {**old,**unchanged}.items():
+              assert git('rev-parse','HEAD:'+path)==digest,path
               if not path.startswith('submodules/'): assert git('hash-object',path)==digest,path
-          production = [line.split('\t') for line in git('diff','--numstat',base,candidate).splitlines() if '/Sources/' in line]
-          assert sum(int(x[0])-int(x[1]) for x in production)<0, production
-          print('Exact rebased three product/test blobs; accepted fixture genuinely synced; unchanged current manifest and engine pins; real net production line reduction')
+              print(digest,path)
+          print('Verified exact current originals, manifest, official accepted fixture and pinned actual engine inputs. No overlay.')
           PY
           paths=(packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tlottie)
           git submodule update --init -- "${paths[@]}"
@@ -104,6 +139,8 @@ jobs:
             printf '%s %s\n' "$p" "$(git -C "$p" rev-parse HEAD)" | tee -a ../evidence/pins.log
           done
           test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          grep -Fx 'channel = "1.100.0"' packages/Loom/Devkit/gpui/rust-toolchain.toml
           printf 'app private iOS gitlink %s\n' "$(git rev-parse HEAD:submodules/telegram-ios)" | tee -a ../evidence/pins.log
           printf 'official public iOS fallback %s\n' "$IOS_SHA" | tee -a ../evidence/pins.log
           git clone --filter=blob:none --single-branch --branch loom-macos-pin --no-checkout https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
@@ -150,6 +187,50 @@ jobs:
           print('Actual resolved SwiftPM package identities:',sorted(seen))
           assert {'lottieplayer','sharedcore','telegramengine','telegramxpc','mediadecodexpc'} <= seen, seen
           print('No call engine libraries are fabricated, linked by hand, or staged.')
+          PY
+      - name: Record actual complete stock dependency and Swift-size lints before patch
+        working-directory: app
+        run: |
+          set -euo pipefail
+          set +e
+          python3 -B tools/lint-deps --ci 2>&1 | tee ../evidence/stock-lint-deps.log
+          dep=${PIPESTATUS[0]}
+          python3 -B tools/lint-swift-size --ci 2>&1 | tee ../evidence/stock-lint-size.log
+          size=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$dep" > ../evidence/stock-lint-deps.exit
+          printf '%s\n' "$size" > ../evidence/stock-lint-size.exit
+      - name: Apply and verify exact published patch on frozen current official source
+        working-directory: app
+        env:
+          FIX_PATCH_B64: 'LS0tIGEvcGFja2FnZXMvTG90dGllUGxheWVyL1NvdXJjZXMvTG90dGllUGxheWVyL0xvdHRpZVBsYXllci5zd2lmdAorKysgYi9wYWNrYWdlcy9Mb3R0aWVQbGF5ZXIvU291cmNlcy9Mb3R0aWVQbGF5ZXIvTG90dGllUGxheWVyLnN3aWZ0CkBAIC0zNTgsODkgKzM1OCwyNCBAQAogfQogCiAKLWZpbmFsIGNsYXNzIFJlbmRlcmVkV2VibUZyYW1lIDogUmVuZGVyZWRGcmFtZSwgVmFsdWVFcXVhdGFibGUgewotICAgIAotICAgIGxldCBfaW1hZ2U6IExvb21QaXhlbEltYWdlPworY2xhc3MgUmVuZGVyZWRQaXhlbEZyYW1lOiBSZW5kZXJlZEZyYW1lIHsKICAgICBsZXQgZnJhbWU6IEludDMyCi0gICAgbGV0IHNpemU6IE5TU2l6ZQotICAgIGxldCBiYWNraW5nU2NhbGU6IEludAotICAgIGxldCBrZXk6IExvdHRpZUFuaW1hdGlvbkVudHJ5S2V5Ci0gICAgcHJpdmF0ZSB2YXIgX3BpeGVsczogW1VJbnQ4XT8KLSAgICBwcml2YXRlIGxldCBmcHM6IEludAotICAgIGxldCBmcm9tQ2FjaGU6IEJvb2wKLSAgICBpbml0KGtleTogTG90dGllQW5pbWF0aW9uRW50cnlLZXksIGZyYW1lOiBJbnQzMiwgZnBzOiBJbnQsIHNpemU6IE5TU2l6ZSwgcGl4ZWxzOiBbVUludDhdLCBiYWNraW5nU2NhbGU6IEludCwgZnJvbUNhY2hlOiBCb29sID0gZmFsc2UpIHsKLSAgICAgICAgc2VsZi5rZXkgPSBrZXkKLSAgICAgICAgc2VsZi5iYWNraW5nU2NhbGUgPSBiYWNraW5nU2NhbGUKLSAgICAgICAgc2VsZi5zaXplID0gc2l6ZQotICAgICAgICBzZWxmLmZyYW1lID0gZnJhbWUKLSAgICAgICAgc2VsZi5mcHMgPSBmcHMKLSAgICAgICAgc2VsZi5mcm9tQ2FjaGUgPSBmcm9tQ2FjaGUKLSAgICAgICAgCi0gICAgICAgIGxldCBzOih3OiBJbnQsIGg6IEludCkgPSAodzogSW50KHNpemUud2lkdGgpICogYmFja2luZ1NjYWxlLCBoOiBJbnQoc2l6ZS5oZWlnaHQpICogYmFja2luZ1NjYWxlKQotICAgICAgICBsZXQgYnl0ZXNQZXJSb3cgPSBMb29tQml0bWFwLnJvd0J5dGVzKHMudykKLSAgICAgICAgbGV0IGJ1ZmZlclNpemUgPSBzLmggKiBieXRlc1BlclJvdwotICAgICAgICBndWFyZCBzLncgPiAwLCBzLmggPiAwLCBidWZmZXJTaXplID4gMCwgcGl4ZWxzLmNvdW50ID49IGJ1ZmZlclNpemUgZWxzZSB7Ci0gICAgICAgICAgICBzZWxmLl9waXhlbHMgPSBwaXhlbHMKLSAgICAgICAgICAgIF9pbWFnZSA9IG5pbAotICAgICAgICAgICAgcmV0dXJuCi0gICAgICAgIH0KLSAgICAgICAgdmFyIGZyYW1lUGl4ZWxzID0gcGl4ZWxzCi0gICAgICAgIGlmIGtleS5taXJyb3IgJiYgIWZyb21DYWNoZSB7Ci0gICAgICAgICAgICBtaXJyb3JGcmFtZVJvd3MoJmZyYW1lUGl4ZWxzLCB3aWR0aDogcy53LCBoZWlnaHQ6IHMuaCwgYnl0ZXNQZXJSb3c6IGJ5dGVzUGVyUm93KQotICAgICAgICB9Ci0gICAgICAgIHNlbGYuX3BpeGVscyA9IGZyYW1lUGl4ZWxzCi0gICAgICAgIF9pbWFnZSA9IG1ha2VGcmFtZUltYWdlKGZyYW1lUGl4ZWxzLCBzaXplOiBzaXplLCBiYWNraW5nU2NhbGU6IGJhY2tpbmdTY2FsZSwgd2lkdGg6IHMudywgaGVpZ2h0OiBzLmgsIGJ5dGVzUGVyUm93OiBieXRlc1BlclJvdykKLSAgICB9Ci0gICAgCi0gICAgdmFyIGltYWdlOiBMb29tUGl4ZWxJbWFnZT8gewotICAgICAgICByZXR1cm4gX2ltYWdlCi0gICAgfQotICAgIHZhciBkdXJhdGlvbjogVGltZUludGVydmFsIHsKLSAgICAgICAgcmV0dXJuIDEuMCAvIERvdWJsZShzZWxmLmZwcykKLSAgICB9Ci0gICAgdmFyIGJ1ZmZlclNpemU6IEludCB7Ci0gICAgICAgIGxldCBzOih3OiBJbnQsIGg6IEludCkgPSAodzogSW50KHNpemUud2lkdGgpICogYmFja2luZ1NjYWxlLCBoOiBJbnQoc2l6ZS5oZWlnaHQpICogYmFja2luZ1NjYWxlKQotICAgICAgICBsZXQgYnl0ZXNQZXJSb3cgPSBMb29tQml0bWFwLnJvd0J5dGVzKHMudykKLQotICAgICAgICByZXR1cm4gcy5oICogYnl0ZXNQZXJSb3cKLSAgICB9Ci0gICAgdmFyIHBpeGVsczogW1VJbnQ4XT8gewotICAgICAgICByZXR1cm4gX3BpeGVscwotICAgIH0KLSAgICAKLSAgICBmdW5jIHJlbGVhc2VEYXRhKCkgewotICAgICAgICByZXR1cm5GcmFtZVBpeGVscyhfcGl4ZWxzLCBidWZmZXJTaXplOiBidWZmZXJTaXplKQotICAgICAgICBfcGl4ZWxzID0gbmlsCi0gICAgfQotICAgIGZ1bmMgaXNWYWx1ZUVxdWFsKHRvIHJoczogUmVuZGVyZWRXZWJtRnJhbWUpIC0+IEJvb2wgewotICAgICAgICBsZXQgbGhzID0gc2VsZgotICAgICAgICByZXR1cm4gbGhzLmtleSA9PSByaHMua2V5Ci0gICAgfQotICAgIAotICAgIGRlaW5pdCB7Ci0gICAgICAgIHJldHVybkZyYW1lUGl4ZWxzKF9waXhlbHMsIGJ1ZmZlclNpemU6IGJ1ZmZlclNpemUpCi0gICAgfQotfQotCi0KLWZpbmFsIGNsYXNzIFJlbmRlcmVkTG90dGllRnJhbWUgOiBSZW5kZXJlZEZyYW1lLCBWYWx1ZUVxdWF0YWJsZSB7Ci0gICAgbGV0IGZyYW1lOiBJbnQzMgotICAgIHByaXZhdGUoc2V0KSB2YXIgcGl4ZWxzOiBbVUludDhdPworICAgIHByaXZhdGUoc2V0KSBmaW5hbCB2YXIgcGl4ZWxzOiBbVUludDhdPwogICAgIGxldCBzaXplOiBOU1NpemUKICAgICBsZXQgYmFja2luZ1NjYWxlOiBJbnQKICAgICBsZXQga2V5OiBMb3R0aWVBbmltYXRpb25FbnRyeUtleQogICAgIGxldCBmcHM6IEludAogICAgIGxldCBmcm9tQ2FjaGU6IEJvb2wKLSAgICAKICAgICBsZXQgX2ltYWdlOiBMb29tUGl4ZWxJbWFnZT8KLSAgICBpbml0KGtleTogTG90dGllQW5pbWF0aW9uRW50cnlLZXksIGZwczogSW50LCBmcmFtZTogSW50MzIsIHNpemU6IE5TU2l6ZSwgcGl4ZWxzOiBbVUludDhdLCBiYWNraW5nU2NhbGU6IEludCwgZnJvbUNhY2hlOiBCb29sID0gZmFsc2UpIHsKKworICAgIGZpbGVwcml2YXRlIGluaXQoa2V5OiBMb3R0aWVBbmltYXRpb25FbnRyeUtleSwgZnJhbWU6IEludDMyLCBmcHM6IEludCwgc2l6ZTogTlNTaXplLCBwaXhlbHM6IFtVSW50OF0sIGJhY2tpbmdTY2FsZTogSW50LCBmcm9tQ2FjaGU6IEJvb2wpIHsKICAgICAgICAgc2VsZi5rZXkgPSBrZXkKICAgICAgICAgc2VsZi5mcmFtZSA9IGZyYW1lCiAgICAgICAgIHNlbGYuc2l6ZSA9IHNpemUKICAgICAgICAgc2VsZi5iYWNraW5nU2NhbGUgPSBiYWNraW5nU2NhbGUKICAgICAgICAgc2VsZi5mcHMgPSBmcHMKICAgICAgICAgc2VsZi5mcm9tQ2FjaGUgPSBmcm9tQ2FjaGUKLSAgICAgICAgCisKICAgICAgICAgbGV0IHM6KHc6IEludCwgaDogSW50KSA9ICh3OiBJbnQoc2l6ZS53aWR0aCkgKiBiYWNraW5nU2NhbGUsIGg6IEludChzaXplLmhlaWdodCkgKiBiYWNraW5nU2NhbGUpCiAgICAgICAgIGxldCBieXRlc1BlclJvdyA9IExvb21CaXRtYXAucm93Qnl0ZXMocy53KQogICAgICAgICBsZXQgYnVmZmVyU2l6ZSA9IHMuaCAqIGJ5dGVzUGVyUm93CkBAIC00NTYsNyArMzkxLDggQEAKICAgICAgICAgc2VsZi5waXhlbHMgPSBmcmFtZVBpeGVscwogICAgICAgICBfaW1hZ2UgPSBtYWtlRnJhbWVJbWFnZShmcmFtZVBpeGVscywgc2l6ZTogc2l6ZSwgYmFja2luZ1NjYWxlOiBiYWNraW5nU2NhbGUsIHdpZHRoOiBzLncsIGhlaWdodDogcy5oLCBieXRlc1BlclJvdzogYnl0ZXNQZXJSb3cpCiAgICAgfQotICAgIGluaXQocmV1c2luZyBwcmV2aW91czogUmVuZGVyZWRMb3R0aWVGcmFtZSwgZnJhbWU6IEludDMyKSB7CisKKyAgICBmaWxlcHJpdmF0ZSBpbml0KHJldXNpbmdQaXhlbHNPZiBwcmV2aW91czogUmVuZGVyZWRQaXhlbEZyYW1lLCBmcmFtZTogSW50MzIpIHsKICAgICAgICAgc2VsZi5rZXkgPSBwcmV2aW91cy5rZXkKICAgICAgICAgc2VsZi5mcmFtZSA9IGZyYW1lCiAgICAgICAgIHNlbGYuc2l6ZSA9IHByZXZpb3VzLnNpemUKQEAgLTQ2NiwzNyArNDAyLDUxIEBACiAgICAgICAgIHNlbGYuZnJvbUNhY2hlID0gdHJ1ZQogICAgICAgICBzZWxmLl9pbWFnZSA9IHByZXZpb3VzLl9pbWFnZQogICAgIH0KLSAgICBmdW5jIHJlbGVhc2VEYXRhKCkgeworCisgICAgZmluYWwgZnVuYyByZWxlYXNlRGF0YSgpIHsKICAgICAgICAgcmV0dXJuRnJhbWVQaXhlbHMocGl4ZWxzLCBidWZmZXJTaXplOiBidWZmZXJTaXplKQogICAgICAgICBwaXhlbHMgPSBuaWwKICAgICB9Ci0gICAgZnVuYyBpc1ZhbHVlRXF1YWwodG8gcmhzOiBSZW5kZXJlZExvdHRpZUZyYW1lKSAtPiBCb29sIHsKLSAgICAgICAgbGV0IGxocyA9IHNlbGYKLSAgICAgICAgcmV0dXJuIGxocy5mcmFtZSA9PSByaHMuZnJhbWUKLSAgICB9Ci0gICAgdmFyIGJ1ZmZlclNpemU6IEludCB7CisgICAgZmluYWwgdmFyIGJ1ZmZlclNpemU6IEludCB7CiAgICAgICAgIGxldCBzOih3OiBJbnQsIGg6IEludCkgPSAodzogSW50KHNpemUud2lkdGgpICogYmFja2luZ1NjYWxlLCBoOiBJbnQoc2l6ZS5oZWlnaHQpICogYmFja2luZ1NjYWxlKQogICAgICAgICByZXR1cm4gcy5oICogYnl0ZXNQZXJSb3cKICAgICB9Ci0gICAgCi0gICAgdmFyIGJ5dGVzUGVyUm93OiBJbnQgeworICAgIGZpbmFsIHZhciBieXRlc1BlclJvdzogSW50IHsKICAgICAgICAgbGV0IHM6KHc6IEludCwgaDogSW50KSA9ICh3OiBJbnQoc2l6ZS53aWR0aCkgKiBiYWNraW5nU2NhbGUsIGg6IEludChzaXplLmhlaWdodCkgKiBiYWNraW5nU2NhbGUpCi0gICAgICAgIGxldCBieXRlc1BlclJvdyA9IExvb21CaXRtYXAucm93Qnl0ZXMocy53KQotICAgICAgICByZXR1cm4gYnl0ZXNQZXJSb3cKLSAgICB9Ci0gICAgdmFyIGR1cmF0aW9uOiBUaW1lSW50ZXJ2YWwgeworICAgICAgICByZXR1cm4gTG9vbUJpdG1hcC5yb3dCeXRlcyhzLncpCisgICAgfQorICAgIGZpbmFsIHZhciBkdXJhdGlvbjogVGltZUludGVydmFsIHsKICAgICAgICAgcmV0dXJuIDEuMCAvIERvdWJsZShzZWxmLmZwcykKICAgICB9Ci0gICAgdmFyIGltYWdlOiBMb29tUGl4ZWxJbWFnZT8geworICAgIGZpbmFsIHZhciBpbWFnZTogTG9vbVBpeGVsSW1hZ2U/IHsKICAgICAgICAgcmV0dXJuIF9pbWFnZQogICAgIH0KLSAgICAKLSAgICAKKwogICAgIGRlaW5pdCB7CiAgICAgICAgIHJldHVybkZyYW1lUGl4ZWxzKHBpeGVscywgYnVmZmVyU2l6ZTogYnVmZmVyU2l6ZSkKICAgICB9CiB9CiAKK2ZpbmFsIGNsYXNzIFJlbmRlcmVkV2VibUZyYW1lOiBSZW5kZXJlZFBpeGVsRnJhbWUsIFZhbHVlRXF1YXRhYmxlIHsKKyAgICBvdmVycmlkZSBpbml0KGtleTogTG90dGllQW5pbWF0aW9uRW50cnlLZXksIGZyYW1lOiBJbnQzMiwgZnBzOiBJbnQsIHNpemU6IE5TU2l6ZSwgcGl4ZWxzOiBbVUludDhdLCBiYWNraW5nU2NhbGU6IEludCwgZnJvbUNhY2hlOiBCb29sID0gZmFsc2UpIHsKKyAgICAgICAgc3VwZXIuaW5pdChrZXk6IGtleSwgZnJhbWU6IGZyYW1lLCBmcHM6IGZwcywgc2l6ZTogc2l6ZSwgcGl4ZWxzOiBwaXhlbHMsIGJhY2tpbmdTY2FsZTogYmFja2luZ1NjYWxlLCBmcm9tQ2FjaGU6IGZyb21DYWNoZSkKKyAgICB9CisgICAgZnVuYyBpc1ZhbHVlRXF1YWwodG8gcmhzOiBSZW5kZXJlZFdlYm1GcmFtZSkgLT4gQm9vbCB7CisgICAgICAgIHJldHVybiBrZXkgPT0gcmhzLmtleQorICAgIH0KK30KKworZmluYWwgY2xhc3MgUmVuZGVyZWRMb3R0aWVGcmFtZTogUmVuZGVyZWRQaXhlbEZyYW1lLCBWYWx1ZUVxdWF0YWJsZSB7CisgICAgaW5pdChrZXk6IExvdHRpZUFuaW1hdGlvbkVudHJ5S2V5LCBmcHM6IEludCwgZnJhbWU6IEludDMyLCBzaXplOiBOU1NpemUsIHBpeGVsczogW1VJbnQ4XSwgYmFja2luZ1NjYWxlOiBJbnQsIGZyb21DYWNoZTogQm9vbCA9IGZhbHNlKSB7CisgICAgICAgIHN1cGVyLmluaXQoa2V5OiBrZXksIGZyYW1lOiBmcmFtZSwgZnBzOiBmcHMsIHNpemU6IHNpemUsIHBpeGVsczogcGl4ZWxzLCBiYWNraW5nU2NhbGU6IGJhY2tpbmdTY2FsZSwgZnJvbUNhY2hlOiBmcm9tQ2FjaGUpCisgICAgfQorICAgIGluaXQocmV1c2luZyBwcmV2aW91czogUmVuZGVyZWRMb3R0aWVGcmFtZSwgZnJhbWU6IEludDMyKSB7CisgICAgICAgIHN1cGVyLmluaXQocmV1c2luZ1BpeGVsc09mOiBwcmV2aW91cywgZnJhbWU6IGZyYW1lKQorICAgIH0KKyAgICBmdW5jIGlzVmFsdWVFcXVhbCh0byByaHM6IFJlbmRlcmVkTG90dGllRnJhbWUpIC0+IEJvb2wgeworICAgICAgICByZXR1cm4gZnJhbWUgPT0gcmhzLmZyYW1lCisgICAgfQorfQogCiBwcml2YXRlIGZpbmFsIGNsYXNzIFJlbmRlcmVyU3RhdGUgIHsKICAgICBwcml2YXRlKHNldCkgdmFyIGZyYW1lczogW1JlbmRlcmVkRnJhbWVdID0gW10KLS0tIGEvcGFja2FnZXMvTG90dGllUGxheWVyL1Rlc3RzL0xvdHRpZVBsYXllclRlc3RzL0xvdHRpZUZyYW1lQnl0ZXNUZXN0cy5zd2lmdAorKysgYi9wYWNrYWdlcy9Mb3R0aWVQbGF5ZXIvVGVzdHMvTG90dGllUGxheWVyVGVzdHMvTG90dGllRnJhbWVCeXRlc1Rlc3RzLnN3aWZ0CkBAIC00OCwxNCArNDgsMjAgQEAKICAgICBmdW5jIHRlc3REaXJlY3RGcmFtZUltYWdlc0tlZXBUaGVGcmFtZUJ5dGVzQW5kUmVqZWN0U2hvcnRTb3VyY2VzKCkgdGhyb3dzIHsKICAgICAgICAgbGV0IHBpeGVscyA9IGZyYW1lKHdpZHRoOiAzNywgaGVpZ2h0OiAyMykKICAgICAgICAgbGV0IGltYWdlID0gdHJ5IFhDVFVud3JhcChtYWtlRGlyZWN0RnJhbWVJbWFnZShzb3VyY2U6IHBpeGVscywgd2lkdGg6IDM3LCBoZWlnaHQ6IDIzLCBieXRlc1BlclJvdzogMTkyKSkKLSAgICAgICAgWENUQXNzZXJ0RXF1YWwoaW1hZ2Uud2lkdGgsIDM3KQotICAgICAgICBYQ1RBc3NlcnRFcXVhbChpbWFnZS5oZWlnaHQsIDIzKQotICAgICAgICBYQ1RBc3NlcnRFcXVhbChpbWFnZS5ieXRlc1BlclJvdywgMTkyKQorICAgICAgICBsZXQgc2l6ZSA9IENHU2l6ZSh3aWR0aDogMzcsIGhlaWdodDogMjMpCisgICAgICAgIGxldCBrZXkgPSBMb3R0aWVBbmltYXRpb25FbnRyeUtleShrZXk6IC5idW5kbGUoImJ5dGVzIiksIHNpemU6IHNpemUsIGJhY2tpbmdTY2FsZTogMSkKKyAgICAgICAgbGV0IHdlYm0gPSBSZW5kZXJlZFdlYm1GcmFtZShrZXk6IGtleSwgZnJhbWU6IDEsIGZwczogMzAsIHNpemU6IHNpemUsIHBpeGVsczogcGl4ZWxzLCBiYWNraW5nU2NhbGU6IDEpCisgICAgICAgIGxldCBsb3R0aWUgPSBSZW5kZXJlZExvdHRpZUZyYW1lKGtleToga2V5LCBmcHM6IDMwLCBmcmFtZTogMSwgc2l6ZTogc2l6ZSwgcGl4ZWxzOiBwaXhlbHMsIGJhY2tpbmdTY2FsZTogMSkKKyAgICAgICAgZm9yIGltYWdlIGluIFtpbWFnZSwgdHJ5IFhDVFVud3JhcCh3ZWJtLmltYWdlKSwgdHJ5IFhDVFVud3JhcChsb3R0aWUuaW1hZ2UpXSB7CisgICAgICAgICAgICBYQ1RBc3NlcnRFcXVhbChpbWFnZS53aWR0aCwgMzcpCisgICAgICAgICAgICBYQ1RBc3NlcnRFcXVhbChpbWFnZS5oZWlnaHQsIDIzKQorICAgICAgICAgICAgWENUQXNzZXJ0RXF1YWwoaW1hZ2UuYnl0ZXNQZXJSb3csIDE5MikKICAgICAgICAgI2lmIGNhbkltcG9ydChDb3JlR3JhcGhpY3MpCi0gICAgICAgIFhDVEFzc2VydEVxdWFsKGltYWdlLmRhdGFQcm92aWRlcj8uZGF0YSBhcyBEYXRhPywgRGF0YShwaXhlbHMpKQorICAgICAgICAgICAgWENUQXNzZXJ0RXF1YWwoaW1hZ2UuZGF0YVByb3ZpZGVyPy5kYXRhIGFzIERhdGE/LCBEYXRhKHBpeGVscykpCiAgICAgICAgICNlbHNlCi0gICAgICAgIFhDVEFzc2VydEVxdWFsKGltYWdlLnBpeGVscywgcGl4ZWxzKQorICAgICAgICAgICAgWENUQXNzZXJ0RXF1YWwoaW1hZ2UucGl4ZWxzLCBwaXhlbHMpCiAgICAgICAgICNlbmRpZgorICAgICAgICB9CiAgICAgICAgIFhDVEFzc2VydE5pbChtYWtlRGlyZWN0RnJhbWVJbWFnZShzb3VyY2U6IEFycmF5KHBpeGVscy5wcmVmaXgocGl4ZWxzLmNvdW50IC0gMSkpLCB3aWR0aDogMzcsIGhlaWdodDogMjMsIGJ5dGVzUGVyUm93OiAxOTIpKQogICAgICAgICBYQ1RBc3NlcnROaWwobWFrZURpcmVjdEZyYW1lSW1hZ2Uoc291cmNlOiBwaXhlbHMsIHdpZHRoOiAzNywgaGVpZ2h0OiAyMywgYnl0ZXNQZXJSb3c6IDEwMCkpCiAgICAgICAgIFhDVEFzc2VydE5pbChtYWtlRGlyZWN0RnJhbWVJbWFnZShzb3VyY2U6IFtdLCB3aWR0aDogMCwgaGVpZ2h0OiAwLCBieXRlc1BlclJvdzogMCkpCi0tLSBhL3BhY2thZ2VzL0xvdHRpZVBsYXllci9UZXN0cy9Mb3R0aWVQbGF5ZXJUZXN0cy9Mb3R0aWVQbGF5ZXJTdGF0ZVRlc3RzLnN3aWZ0CisrKyBiL3BhY2thZ2VzL0xvdHRpZVBsYXllci9UZXN0cy9Mb3R0aWVQbGF5ZXJUZXN0cy9Mb3R0aWVQbGF5ZXJTdGF0ZVRlc3RzLnN3aWZ0CkBAIC0yMzEsNiArMjMxLDQ0IEBACiAgICAgICAgIFhDVEFzc2VydE5pbCh3ZWJtU2hvcnQuaW1hZ2UpCiAgICAgICAgIGxldCBsb3R0aWVTaG9ydCA9IFJlbmRlcmVkTG90dGllRnJhbWUoa2V5OiBzaG9ydEtleSwgZnBzOiAzMCwgZnJhbWU6IDAsIHNpemU6IHNob3J0S2V5LnNpemUsIHBpeGVsczogWzEsIDIsIDNdLCBiYWNraW5nU2NhbGU6IDIpCiAgICAgICAgIFhDVEFzc2VydE5pbChsb3R0aWVTaG9ydC5pbWFnZSkKKyAgICB9CisKKyAgICBmdW5jIHRlc3RSZW5kZXJlZFBpeGVsRnJhbWVzS2VlcENhY2hlQW5kUmVsZWFzZVNlbWFudGljcygpIHsKKyAgICAgICAgbGV0IHNpemUgPSBDR1NpemUod2lkdGg6IDIsIGhlaWdodDogMSkKKyAgICAgICAgbGV0IGtleSA9IExvdHRpZUFuaW1hdGlvbkVudHJ5S2V5KGtleTogLmJ1bmRsZSgibWlycm9yZWQiKSwgc2l6ZTogc2l6ZSwgYmFja2luZ1NjYWxlOiAxLCBtaXJyb3I6IHRydWUpCisgICAgICAgIGxldCBvdGhlcktleSA9IExvdHRpZUFuaW1hdGlvbkVudHJ5S2V5KGtleTogLmJ1bmRsZSgib3RoZXIiKSwgc2l6ZTogc2l6ZSwgYmFja2luZ1NjYWxlOiAxKQorICAgICAgICBsZXQgcGFkZGluZyA9IFtVSW50OF0ocmVwZWF0aW5nOiAwLCBjb3VudDogNTYpCisgICAgICAgIGxldCBwaXhlbHM6IFtVSW50OF0gPSBbMSwgMiwgMywgMjU1LCA0LCA1LCA2LCAyNTVdICsgcGFkZGluZworICAgICAgICBsZXQgbWlycm9yZWQ6IFtVSW50OF0gPSBbNCwgNSwgNiwgMjU1LCAxLCAyLCAzLCAyNTVdICsgcGFkZGluZworICAgICAgICBsZXQgd2VibSA9IFJlbmRlcmVkV2VibUZyYW1lKGtleToga2V5LCBmcmFtZTogMSwgZnBzOiAzMCwgc2l6ZTogc2l6ZSwgcGl4ZWxzOiBwaXhlbHMsIGJhY2tpbmdTY2FsZTogMSkKKyAgICAgICAgbGV0IGxvdHRpZSA9IFJlbmRlcmVkTG90dGllRnJhbWUoa2V5OiBrZXksIGZwczogMzAsIGZyYW1lOiAxLCBzaXplOiBzaXplLCBwaXhlbHM6IHBpeGVscywgYmFja2luZ1NjYWxlOiAxKQorICAgICAgICBsZXQgY2FjaGVkV2VibSA9IFJlbmRlcmVkV2VibUZyYW1lKGtleToga2V5LCBmcmFtZTogMiwgZnBzOiAzMCwgc2l6ZTogc2l6ZSwgcGl4ZWxzOiBwaXhlbHMsIGJhY2tpbmdTY2FsZTogMSwgZnJvbUNhY2hlOiB0cnVlKQorICAgICAgICBsZXQgY2FjaGVkTG90dGllID0gUmVuZGVyZWRMb3R0aWVGcmFtZShrZXk6IGtleSwgZnBzOiAzMCwgZnJhbWU6IDIsIHNpemU6IHNpemUsIHBpeGVsczogcGl4ZWxzLCBiYWNraW5nU2NhbGU6IDEsIGZyb21DYWNoZTogdHJ1ZSkKKyAgICAgICAgbGV0IHJldXNlID0gUmVuZGVyZWRMb3R0aWVGcmFtZShyZXVzaW5nOiBsb3R0aWUsIGZyYW1lOiAzKQorICAgICAgICBYQ1RBc3NlcnRUcnVlKHdlYm0uaXNWYWx1ZUVxdWFsKHRvOiBjYWNoZWRXZWJtKSkKKyAgICAgICAgWENUQXNzZXJ0RmFsc2UobG90dGllLmlzVmFsdWVFcXVhbCh0bzogY2FjaGVkTG90dGllKSkKKyAgICAgICAgWENUQXNzZXJ0RmFsc2Uod2VibS5pc1ZhbHVlRXF1YWwodG86IFJlbmRlcmVkV2VibUZyYW1lKGtleTogb3RoZXJLZXksIGZyYW1lOiAxLCBmcHM6IDMwLCBzaXplOiBzaXplLCBwaXhlbHM6IFtdLCBiYWNraW5nU2NhbGU6IDEpKSkKKyAgICAgICAgWENUQXNzZXJ0VHJ1ZShsb3R0aWUuaXNWYWx1ZUVxdWFsKHRvOiBSZW5kZXJlZExvdHRpZUZyYW1lKGtleTogb3RoZXJLZXksIGZwczogMzAsIGZyYW1lOiAxLCBzaXplOiBzaXplLCBwaXhlbHM6IFtdLCBiYWNraW5nU2NhbGU6IDEpKSkKKyAgICAgICAgWENUQXNzZXJ0RmFsc2Uod2VibS5mcm9tQ2FjaGUgfHwgbG90dGllLmZyb21DYWNoZSkKKyAgICAgICAgWENUQXNzZXJ0VHJ1ZShjYWNoZWRXZWJtLmZyb21DYWNoZSAmJiBjYWNoZWRMb3R0aWUuZnJvbUNhY2hlICYmIHJldXNlLmZyb21DYWNoZSkKKyAgICAgICAgWENUQXNzZXJ0TmlsKHJldXNlLnBpeGVscykKKyAgICAgICAgWENUQXNzZXJ0RXF1YWwocmV1c2UuZnJhbWUsIDMpCisgICAgICAgIFhDVEFzc2VydEVxdWFsKHJldXNlLmtleSwga2V5KQorICAgICAgICBYQ1RBc3NlcnRUcnVlKHJldXNlLmltYWdlID09PSBsb3R0aWUuaW1hZ2UpCisgICAgICAgIGZvciAoZnJhbWUsIGV4cGVjdGVkKSBpbiBbKHdlYm0gYXMgUmVuZGVyZWRGcmFtZSwgbWlycm9yZWQpLCAobG90dGllIGFzIFJlbmRlcmVkRnJhbWUsIG1pcnJvcmVkKSwgKGNhY2hlZFdlYm0gYXMgUmVuZGVyZWRGcmFtZSwgcGl4ZWxzKSwgKGNhY2hlZExvdHRpZSBhcyBSZW5kZXJlZEZyYW1lLCBwaXhlbHMpXSB7CisgICAgICAgICAgICBYQ1RBc3NlcnRFcXVhbChmcmFtZS5waXhlbHMsIGV4cGVjdGVkKQorICAgICAgICAgICAgWENUQXNzZXJ0RXF1YWwoZnJhbWUuZHVyYXRpb24sIDEuMCAvIDMwLjApCisgICAgICAgICAgICBsZXQgaW1hZ2UgPSBmcmFtZS5pbWFnZQorICAgICAgICAgICAgWENUQXNzZXJ0Tm90TmlsKGltYWdlKQorICAgICAgICAgICAgZnJhbWUucmVsZWFzZURhdGEoKQorICAgICAgICAgICAgZnJhbWUucmVsZWFzZURhdGEoKQorICAgICAgICAgICAgWENUQXNzZXJ0TmlsKGZyYW1lLnBpeGVscykKKyAgICAgICAgICAgIFhDVEFzc2VydFRydWUoZnJhbWUuaW1hZ2UgPT09IGltYWdlKQorICAgICAgICB9CisgICAgICAgIFhDVEFzc2VydEZhbHNlKCh3ZWJtIGFzIFJlbmRlcmVkRnJhbWUpIGlzIFJlbmRlcmVkTG90dGllRnJhbWUpCisgICAgICAgIFhDVEFzc2VydEZhbHNlKChsb3R0aWUgYXMgUmVuZGVyZWRGcmFtZSkgaXMgUmVuZGVyZWRXZWJtRnJhbWUpCisgICAgICAgIFhDVEFzc2VydE5vdE5pbChyZXVzZS5pbWFnZSkKKyAgICAgICAgWENUQXNzZXJ0VHJ1ZShyZXVzZS5pbWFnZSA9PT0gbG90dGllLmltYWdlKQogICAgIH0KIAogICAgIGZ1bmMgdGVzdFdhaXRpbmdGcmFtZVVzZXNBdmFpbGFiaWxpdHlDYWxsYmFja0luc3RlYWRPZk9uZU1zQnVzeVBvbGxpbmcoKSB7Cg=='
+          FIX_PATCH_SHA256: '7ca75dd86b117fda434514afed4d71e4c703a5fbe6d6653dcfb3c79aff9669e3'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --exit-code
+          printf '%s' "$FIX_PATCH_B64" | base64 -d > ../evidence/published.patch
+          printf '%s  %s\n' "$FIX_PATCH_SHA256" ../evidence/published.patch | sha256sum -c -
+          git apply --check --index ../evidence/published.patch
+          git apply --index ../evidence/published.patch
+          git diff --cached --check
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --stat | tee ../evidence/current-patch-stat.log
+          python3 - <<'PY'
+          import os,json,subprocess
+          def git(*a): return subprocess.check_output(['git',*a],text=True).strip()
+          old=json.loads(os.environ['EXPECTED_OLD']);new=json.loads(os.environ['EXPECTED_NEW'])
+          assert set(git('diff','--cached','--name-only').splitlines())==set(new)
+          for path,digest in old.items(): assert git('rev-parse','HEAD:'+path)==digest,path
+          for path,digest in new.items(): assert git('rev-parse',':'+path)==git('hash-object',path)==digest,path
+          for path,digest in {'packages/LottiePlayer/Package.swift':os.environ['MANIFEST_BLOB'],'packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift':'c0613572be0efb75cc26308d16d71327e2b1ae25'}.items():
+              assert git('rev-parse','HEAD:'+path)==git('rev-parse',':'+path)==git('hash-object',path)==digest,path
+          lines=[line.split('\t') for line in git('diff','--cached','--numstat').splitlines()]
+          source=sum(int(a)-int(d) for a,d,p in lines if '/Sources/' in p)
+          assert source==-50,source
+          print('Applied only exact published three source/test blobs, net production lines:',source)
           PY
       - name: Require actual engine-backed player and frame-storage target sources
         working-directory: app
@@ -234,6 +315,8 @@ jobs:
           def git(*args): return subprocess.check_output(['git',*args],text=True).strip()
           assert set(git('diff','--name-only','--ignore-submodules=all',os.environ['BASE_SHA']).splitlines())==tests
           for path, digest in old.items(): assert git('hash-object',path)==(new[path] if path in tests else digest), path
+          for path,digest in {'packages/LottiePlayer/Package.swift':os.environ['MANIFEST_BLOB'],'packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift':'c0613572be0efb75cc26308d16d71327e2b1ae25'}.items():
+              assert git('hash-object',path)==digest,path
           PYTHON
           set +e
           python3 -B tools/lint-deps --ci 2>&1 | tee ../evidence/baseline-lint-deps.log
@@ -258,63 +341,95 @@ jobs:
           echo "$status" > ../evidence/baseline-list.exit
           cat ../evidence/baseline-list.log
           # Even a failed compile must not prevent the exact other source version from being attempted.
-      - name: Compare all actual tests and lint results, no false green
+      - name: Restore exact indexed candidate and prove no source or dependency drift
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git restore --worktree -- packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift
+          git diff --exit-code --ignore-submodules=all
+          git diff --cached --check
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS_SHA"
+          python3 - <<'PY'
+          import os,json,subprocess
+          def git(*a): return subprocess.check_output(['git',*a],text=True).strip()
+          new=json.loads(os.environ['EXPECTED_NEW'])
+          assert set(git('diff','--cached','--name-only').splitlines())==set(new)
+          for path,digest in new.items(): assert git('rev-parse',':'+path)==git('hash-object',path)==digest,path
+          for path,digest in {'packages/LottiePlayer/Package.swift':os.environ['MANIFEST_BLOB'],'packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift':'c0613572be0efb75cc26308d16d71327e2b1ae25'}.items():
+              assert git('rev-parse',':'+path)==git('hash-object',path)==digest,path
+          PY
+      - name: Compare actual named discovery, executions and both XCTest bundle totals; preserve lints
         working-directory: app
         run: |
           set -euo pipefail
           python3 - <<'PYTHON'
-          import difflib, json, os, re
+          import difflib,json,os,re
           from pathlib import Path
           p=Path('../evidence')
           targets=json.loads((p/'expected-tests.json').read_text())
           expected={name for names in targets.values() for name in names}
-          assert len(expected)==int(os.environ['CANDIDATE_TEST_COUNT'])
-          all_results={}
-          failures=[]
-          lines=[]
+          expected_bundle_sizes=sorted(len(names) for names in targets.values())
+          assert len(expected)==int(os.environ['CANDIDATE_TEST_COUNT']) and expected_bundle_sizes==[36,42]
+          all_results={}; failures=[]; lines=[]
           def check(condition,message):
               if not condition: failures.append(message)
+          # SwiftPM invokes two XCTest bundles. A nested class/target summary repeats
+          # counts, so aggregate ONLY the line immediately after each actual All tests
+          # suite's terminal summary, never every Executed line.
+          def bundle_totals(log):
+              ordinary=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]','',log)
+              pattern=r"^\s*Test Suite 'All tests' (passed|failed|skipped) at [^\n]*\n[ \t]*Executed (\d+) tests?, with (\d+) failures?(?: \((\d+) unexpected\))?"
+              return [(status,int(total),int(failed),int(unexpected or '0')) for status,total,failed,unexpected in re.findall(pattern,ordinary,re.MULTILINE)]
           for phase in ('candidate','baseline'):
-              log=(p/f'{phase}.log').read_text()
-              discovery=(p/f'{phase}-list.log').read_text()
+              log=(p/f'{phase}.log').read_text(errors='replace')
+              discovery=(p/f'{phase}-list.log').read_text(errors='replace')
               discovered=re.findall(r'/(test\w+)\s*$',discovery,re.MULTILINE)
               discovery_code=int((p/f'{phase}-list.exit').read_text())
               check(discovery_code==0 and len(discovered)==len(set(discovered)) and set(discovered)==expected,f'{phase} discovery incomplete or invalid: exit={discovery_code}, {len(discovered)}/{len(expected)} methods')
               outcomes={}
               for full,status in re.findall(r"Test Case '([^']+)' (passed|failed|skipped)\b",log):
                   name=re.split(r'[./]',full)[-1]
-                  check(name not in outcomes, f'{phase} duplicate test {name}')
+                  check(name not in outcomes,f'{phase} duplicate test {name}')
                   outcomes[name]=status
               check(set(outcomes)==expected,f'{phase} execution inventory mismatch: missing={sorted(expected-set(outcomes))}; extra={sorted(set(outcomes)-expected)}')
-              check(re.search(r'Executed '+str(len(expected))+r' tests, with \d+ failures', log) is not None,f'{phase} total XCTest count missing')
               counts={status:sum(v==status for v in outcomes.values()) for status in ('passed','failed','skipped')}
               actual_code=int((p/f'{phase}.exit').read_text())
-              check(actual_code==0,f'{phase} test command exit {actual_code}')
-              check(counts['passed']==len(expected), f'{phase} not all real tests passed: {counts}')
-              lines.append(f'{phase}: {counts}; total expected {len(expected)}; command exit {actual_code}; discovery exit {discovery_code}')
+              totals=bundle_totals(log)
+              sizes=sorted(x[1] for x in totals)
+              check(len(totals)==len(targets) and sizes==expected_bundle_sizes and sum(x[1] for x in totals)==len(expected),f'{phase} real XCTest bundle totals missing or wrong: {totals}, expected {expected_bundle_sizes}')
+              check(sum(x[2] for x in totals)==counts['failed'], f'{phase} aggregate failures differ from named failed cases: {totals}')
+              check(all(x[0]=='passed' and x[2]==0 and x[3]==0 for x in totals), f'{phase} XCTest bundle nonpass: {totals}')
+              check(actual_code==0,f'{phase} actual test command exit {actual_code}')
+              check(counts['passed']==len(expected) and not counts['failed'] and not counts['skipped'],f'{phase} not all real tests passed: {counts}')
+              lines.append(f'{phase}: named {counts}; total expected {len(expected)}; command exit {actual_code}; discovery exit {discovery_code}; actual top-level XCTest aggregates {totals}')
               for target,names in targets.items():
                   lines.append(f'{phase} {target}: '+str({status:sum(outcomes.get(n)==status for n in names) for status in counts}))
               lines.append('non-pass executed: '+str([(n,v) for n,v in outcomes.items() if v!='passed']))
               all_results[phase]=outcomes
           check(all_results['candidate']==all_results['baseline'],'Actual stock/candidate test case identities or outcomes differ')
+          lines.append('Actual paired native test result: '+('GREEN (complete 78/78 each)' if not failures else 'RED or incomplete; see blockers'))
           for lint in ('lint-deps','lint-size'):
-              exits={q:int((p/f'{q}-{lint}.exit').read_text()) for q in ('candidate','baseline')}
-              lines.append(f'{lint} actual exits: {exits}')
+              exits={q:int((p/f'{q}-{lint}.exit').read_text()) for q in ('stock','baseline','candidate')}
+              lines.append(f'{lint} actual exits (stock original; same-expanded-tests baseline; candidate): {exits}')
+              a=(p/f'baseline-{lint}.log').read_text().splitlines(); b=(p/f'candidate-{lint}.log').read_text().splitlines()
+              diff='\n'.join(difflib.unified_diff(a,b,fromfile='same-test baseline',tofile='candidate'))
+              (p/f'paired-{lint}.diff').write_text(diff+'\n')
               if any(exits.values()):
-                  failures.append(f'{lint} failed; see exact diagnostic diff')
-                  lines.append('\n'.join(difflib.unified_diff((p/f'baseline-{lint}.log').read_text().splitlines(),(p/f'candidate-{lint}.log').read_text().splitlines(),fromfile='baseline',tofile='candidate')))
-          summary='Actual public-synced engine-backed Linux LottiePlayer + LottieFrameStorage (current accepted fixture, no overlay):\n'+'\n'.join(lines+['Blocker: '+e for e in failures])+'\n'
+                  failures.append(f'{lint} was nonzero; preserving actual separate lint failure')
+                  lines.append(diff)
+          summary='Actual frozen-current engine-backed Linux LottiePlayer + LottieFrameStorage (current accepted fixture, no overlay):\n'+'\n'.join(lines+['Blocker: '+e for e in failures])+'\n'
           print(summary)
           (p/'verdict.txt').write_text(summary)
-          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write(summary)
           assert not failures,failures
           PYTHON
-          git restore --source="$APP_SHA" --worktree -- packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift
-          test -z "$(git status --porcelain --untracked-files=no --ignore-submodules=all)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: native-lottieplayer-publicsync-evidence
+          name: native-lottieplayer-pr4090-current-evidence
           path: evidence
           if-no-files-found: warn
           retention-days: 7
