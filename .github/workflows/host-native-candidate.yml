@@ -15,7 +15,7 @@ jobs:
       APP_SHA: e43024006ab1061edae1c2da61fc48ef8bc21662
       # Official public iOS fallback, immutable revision, not the private app gitlink.
       IOS_SHA: d97259c9d03100d284a1a1fe1da3428795872cfc
-      RUSTUP_TOOLCHAIN: '1.96.1'
+      RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_BUILD_JOBS: '3'
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       LANG: C.UTF-8
@@ -116,6 +116,7 @@ jobs:
           assert '#'+pin in (p/'Cargo.lock').read_text(), 'Cargo.lock must record the same GPUI revision'
           print('GPUI exact locked revision',pin)
           PY
+          grep -Fx 'channel = "1.100.0"' packages/Loom/Devkit/gpui/rust-toolchain.toml
           { swift --version; rustc -Vv; cargo --version; ld.lld-18 --version; } | tee ../evidence/toolchain.log
           grep -F 'Swift version 6.4.4' ../evidence/toolchain.log
           grep -F 'x86_64' ../evidence/toolchain.log
