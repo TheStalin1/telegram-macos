@@ -21,10 +21,10 @@ jobs:
       run:
         shell: bash
     env:
-      CANDIDATE_SHA: cf31ab8752fc5e5432a90284a090da1cf0d3aab3
-      BASE_SHA: faee2b41279deba8cca5d6fc9ccf25f0c28f264b
+      CANDIDATE_SHA: ab77797ea36c38cba6c11f37cd1b3664e23dfbc6
+      BASE_SHA: de446d577a67b3433f987420153f12ebf0b97dea
       LOOM_SHA: 7a1e98689ffacb55cad1cca0eea14e1a0fb39609
-      CANDIDATE_TREE: 4db497c1d55b82e1f9fdf863bc49a152708f1b29
+      CANDIDATE_TREE: 0661d4cbf2299af04f2f80f34f08af3529c2ffbf
       SWIFT_ARCHIVE_SHA256: d43c5cd756284117b617ffc7a2bfa262073c2777eb13c26ef5f2fc68b6e28ef6
       RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_BUILD_JOBS: '2'
@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TheStalin1/telegram-macos
-          ref: cf31ab8752fc5e5432a90284a090da1cf0d3aab3
+          ref: ab77797ea36c38cba6c11f37cd1b3664e23dfbc6
           persist-credentials: false
           fetch-depth: 16
           sparse-checkout-cone-mode: false
@@ -101,10 +101,12 @@ jobs:
           sha256sum --check <<'HASHES'
           20b98ab267c9c67295fd35612df20348a789c35849019b434279ab25c8a2ab20  packages/ImageDecodeXPC/Package.swift
           be009cc67af5aeac9d1ff954e69175fb95029e7db9bcfc3e5b9791509296717a  packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift
-          8cfd6b3f607615a09a7580ae38065b86e8ca0e915cf9f223948dacef85968fbc  packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
-          9c0f4ff366160d46903e81f6cbab5a9353ba2d8e43b512b8c0c3562e8135cae7  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          b977bce1243432e211d13b843b7adbc167be6f9a78021fc85667e3d10b386d21  packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
+          b0a5bd544d4f1cf8b2ce1a920c0f4356651d8e22187d060b9d65553d0d002f10  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
           bcaf69b3380dfd1af2372f46f6d734b035b8562b8d548cd82f703e4f519d30cc  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableSvgNano.swift
-          2521ab9344b4df93a5a199eadd07daafdde043afc6cdb8cbc17b33b3f0efb447  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          411a97040756f56baf692e5ddfaa8d7c52dfd2ff6fd9b217c7158f0b081590c0  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          c5040e34bba7011a003e590c080a5097347a24bbe19e88ee156816b6a20c99b9  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/AnimatedPictureProcessTests.swift
+          79c913410d7a0e511adf9decbca2b133dd83eaba1c39c4a7ea1ac3c6e01d2728  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/PictureSample.swift
           6b56e5b5a31081d46a4b7c6d503c11235f37499486294c77753f8d25af0c520d  Resources/data/builtin-wallpaper-svg
           HASHES
       - name: Install public build dependencies and pinned native toolchains
@@ -158,12 +160,13 @@ jobs:
           scratch="$RUNNER_TEMP/svg-native-spm"
           swift test --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
             -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
-            --filter ImageDecodeProcessTests --xunit-output "$RUNNER_TEMP/svg-candidate.xml" 2>&1 | tee "$RUNNER_TEMP/svg-candidate.log"
+            --filter 'ImageDecodeProcessTests|AnimatedPictureProcessTests' --xunit-output "$RUNNER_TEMP/svg-candidate.xml" 2>&1 | tee "$RUNNER_TEMP/svg-candidate.log"
           python3 - <<'PY'
           import os, re, xml.etree.ElementTree as ET
           from pathlib import Path
-          source = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift").read_text()
-          expected = {
+          test_dir = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests")
+          expected_by_file = {
+            "ImageDecodeProcessTests.swift": {
               'testPicturesComeThroughTheClient',
               'testPicturesConvertToDisplayP3AndKeepTheDefaultBytes',
               'testStickerOutlineUsesTheRequestedDisplayColorSpace',
@@ -183,17 +186,40 @@ jobs:
               'testRefusedAndDamagedPicturesAreNotRememberedAndTheHelperKeepsRunning',
               'testPicturesDecodedTogetherKeepTheirOwnPixelsWithinOneHelper',
               'testAKilledHelperIsReplacedAndThePictureArrives',
+            },
+            "AnimatedPictureProcessTests.swift": {
+              'testEveryFrameHasItsPixelsAndDelayInOrderBackwardsAndWithoutASession',
+              'testSessionsAreIndependentLimitedAndFreedWhenTheyEnd',
+              'testAnEndedSessionGivesItsMemoryBack',
+              'testAFilmThatCanNeverFitIsRefusedAndNotBusyForEver',
+              'testFramesAreConvertedToDisplayP3',
+              'testAFilmTooLargeToConvertIsRefusedAndStaysOpenWithoutTheMemoryForOpening',
+              'testOnlyOpeningAFilmNeedsTheMemoryForOpening',
+              'testOpenGIFsGiveTheMemoryForOpeningBack',
+              'testFilmsWaitingForMemoryDontBlockEachOther',
+              'testLongFilmsArePlayedAndFilmsOverTheLimitsAreRefused',
+              'testAWebPWithOneFrameIsShownLikeAnyOther',
+              'testCutAndDamagedFilmsNeverBecomeAStillPicture',
+              'testACancelledRequestAndAKilledHelperDontLoseTheFilm',
+              'testIdleWebPSessionsMakeRoom',
+            },
           }
-          observed_source = re.findall(r"^\s*func (test\w+)\(", source, re.M)
-          assert len(observed_source) == len(expected) == 19 and set(observed_source) == expected, observed_source
+          assert {p.name for p in test_dir.glob("*.swift")} == {*expected_by_file, "PictureSample.swift"}
+          expected = set().union(*expected_by_file.values())
+          assert len(expected_by_file["ImageDecodeProcessTests.swift"]) == 19
+          assert len(expected_by_file["AnimatedPictureProcessTests.swift"]) == 14
+          assert len(expected) == 33
+          for file, names in expected_by_file.items():
+              observed = re.findall(r"^\s*func (test\w+)\(", (test_dir / file).read_text(), re.M)
+              assert len(observed) == len(names) and set(observed) == names, (file, observed)
           root = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "svg-candidate.xml")
           cases = list(root.iter("testcase"))
           names = [re.split(r"[./]", case.attrib["name"])[-1] for case in cases]
           assert len(names) == len(expected) and set(names) == expected, names
           assert all(case.find("failure") is None and case.find("error") is None and case.find("skipped") is None for case in cases)
-          print(f"CANDIDATE: {len(cases)}/{len(expected)} actual ImageDecodeProcessTests passed (none skipped)")
+          print(f"CANDIDATE: {len(cases)}/{len(expected)} actual ImageDecode process tests passed (including animated GIF/WebP) (none skipped)")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write(f"### Candidate: {len(cases)}/{len(expected)} actual ImageDecodeProcessTests passed (none skipped)\n\n")
+              f.write(f"### Candidate: {len(cases)}/{len(expected)} actual ImageDecode process tests passed (including animated GIF/WebP) (none skipped)\n\n")
           PY
       - name: Rebuild exact old production with the same regression source
         run: |
@@ -210,7 +236,7 @@ jobs:
           test "$(git diff --name-only "$BASE_SHA")" = "$tests"
           test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
           grep -F 'case .svg, .svgNano, .svgPrepared, .svgSlots: return nil' packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
-          echo "2521ab9344b4df93a5a199eadd07daafdde043afc6cdb8cbc17b33b3f0efb447  $tests" | sha256sum --check
+          echo "411a97040756f56baf692e5ddfaa8d7c52dfd2ff6fd9b217c7158f0b081590c0  $tests" | sha256sum --check
           scratch="$RUNNER_TEMP/svg-native-spm"
           swift test --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
             -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
@@ -245,7 +271,7 @@ jobs:
           detail = ET.tostring(failures[0], encoding="unicode")
           log = (directory / "svg-baseline-regression.log").read_text()
           assert "XCTUnwrap" in detail or "XCTUnwrap" in log, (detail, log)
-          assert any("ImageDecodeProcessTests.swift:446" in line and "XCTUnwrap" in line for line in log.splitlines()), log
+          assert any("ImageDecodeProcessTests.swift:449" in line and "XCTUnwrap" in line for line in log.splitlines()), log
           assert "non-nil" in detail or "non-nil" in log, (detail, log)
           print("BASELINE: existing picture control passed and SVG Nano failed at XCTUnwrap as expected")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
