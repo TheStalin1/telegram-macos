@@ -21,9 +21,9 @@ jobs:
       run:
         shell: bash
     env:
-      CANDIDATE_SHA: ab77797ea36c38cba6c11f37cd1b3664e23dfbc6
-      BASE_SHA: de446d577a67b3433f987420153f12ebf0b97dea
-      LOOM_SHA: 7a1e98689ffacb55cad1cca0eea14e1a0fb39609
+      CANDIDATE_SHA: 6291a30519234e99dbaf036f433a97308ccb0633
+      BASE_SHA: 42fa87cd3da2c0a497593ddfacfbec43d5b8f98d
+      LOOM_SHA: 45d1dac83abd81d3ef7409077e5bbfe7e5316260
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       TEST_MACOS_TRIPLE: x86_64-apple-macosx13.0
       TEST_MACOS_MINIMUM: "13.0"
@@ -48,7 +48,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TheStalin1/telegram-macos
-          ref: ab77797ea36c38cba6c11f37cd1b3664e23dfbc6
+          ref: 6291a30519234e99dbaf036f433a97308ccb0633
           persist-credentials: false
           fetch-depth: 12
           sparse-checkout-cone-mode: false
@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-          test "$(git rev-parse HEAD^{tree})" = 0661d4cbf2299af04f2f80f34f08af3529c2ffbf
+          test "$(git rev-parse HEAD^{tree})" = 6a6e5e39af355bc792fb032b714a2bfacdd9b9f6
           git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
           test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
           test "$(git rev-parse "$BASE_SHA:packages/Loom")" = "$LOOM_SHA"
@@ -95,7 +95,7 @@ jobs:
           assert sorted(result.splitlines()) == expected, result
           PY
           shasum -a 256 -c <<'HASHES'
-          20b98ab267c9c67295fd35612df20348a789c35849019b434279ab25c8a2ab20  packages/ImageDecodeXPC/Package.swift
+          26c1c9d1d108cf8fef6c0d360a538101a7551baf5b441e97afeac9f23f76f621  packages/ImageDecodeXPC/Package.swift
           be009cc67af5aeac9d1ff954e69175fb95029e7db9bcfc3e5b9791509296717a  packages/ImageDecodeXPC/Sources/ImageDecodeCore/ImageDecodeSVGText.swift
           b977bce1243432e211d13b843b7adbc167be6f9a78021fc85667e3d10b386d21  packages/ImageDecodeXPC/Sources/ImageDecodeServer/ImageDecodeEngine.swift
           b0a5bd544d4f1cf8b2ce1a920c0f4356651d8e22187d060b9d65553d0d002f10  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
@@ -172,7 +172,10 @@ jobs:
           python3 - <<'PY'
           import json, os
           with open(os.path.join(os.environ["RUNNER_TEMP"], "svg-mac-manifest.json")) as f:
-              targets = {t["name"]: t["type"] for t in json.load(f)["targets"]}
+              manifest = json.load(f)
+          targets = {t["name"]: t["type"] for t in manifest["targets"]}
+          native_xpc = next(t for t in manifest["targets"] if t["name"] == "ImageDecodeXPCTests")
+          assert native_xpc["exclude"] == ["ImageDecodePortableColorSpaceTests.swift"], native_xpc
           for name in ("ImageDecodeServer", "ImageDecodeWebPNative", "ImageDecodeNative", "ImageDecodeTransportNative"):
               assert name in targets, targets
           test_targets = {name for name, kind in targets.items() if kind == "test"}
@@ -418,11 +421,11 @@ jobs:
           # Enumerate every test method in actual native manifest targets, with multiplicity.
           # Linux-only process tests are not in the native Mac manifest.
           native_test_names = []
-          # The merged portable color profile class is not compiled on Macs; check
-          # its exact conditional guard and methods rather than counting them as skips.
+          # The portable color profile class is excluded by the current native manifest
+          # (verified in the manifest step), not skipped or removed by the workflow.
           portable_profile = tests / "ImageDecodePortableColorSpaceTests.swift"
           portable_text = portable_profile.read_text().strip()
-          assert portable_text.startswith("#if !canImport(CoreGraphics)\n") and portable_text.endswith("\n#endif")
+          assert not portable_text.startswith("#if !canImport(CoreGraphics)\n")
           assert set(re.findall(r"^\s*func (test\w+)\(", portable_text, re.M)) == {
               "testOnlyTheTwoPortableProfilesAreAccepted", "testProfilesMapToPortablePlatformSpaces"}
           counts = {"ImageDecodeXPCTests": 103, "ImageDecodeCoreTests": 28,
@@ -438,6 +441,8 @@ jobs:
           assert len(native_test_names) == 186, len(native_test_names)
           full_proofs = []
           full_results = {}
+          failure_sets = {}
+          known_stock_failures = {"testTruncatedAndCorruptDocumentsFinishQuickly", "testAdmissionQueueBoundsAndSlotPixels", "testMainThreadCacheIdentityLifetimeAndReuseSafety", "testOutputTicketCoversTheAllocatedSurface"}
           for variant in ("candidate", "baseline"):
               full_status = int((temporary / f"svg-mac-{variant}-full.status").read_text())
               full_report = temporary / f"svg-mac-{variant}-full.xml"
@@ -454,14 +459,22 @@ jobs:
                       proof += "\n\n" + "\n".join(f"- {name}" for name in failures)
                   if Counter(full_names) != Counter(native_test_names):
                       proof += "\n\nMissing/unexpected test names: " + str(Counter(native_test_names)-Counter(full_names)) + " / " + str(Counter(full_names)-Counter(native_test_names))
+              if full_report.is_file():
+                  assert Counter(full_names) == Counter(native_test_names), proof
+                  assert not any(case.find("skipped") is not None for case in full_cases), proof
+                  failure_sets[variant] = {re.split(r"[./]", name)[-1] for name in failures}
+                  assert full_status == (1 if failures else 0), proof
               full_proofs.append(proof)
               full_results[variant] = ok
               print(proof)
           full_ok = all(full_results.values())
+          assert set(failure_sets) == {"candidate", "baseline"}, full_proofs
+          # Keep failures as failures: merely classify known stock failures.
+          no_new_failures = failure_sets["candidate"] <= failure_sets["baseline"] <= known_stock_failures
           directory = temporary / "svg-mac-parity"
           fixtures = {"asymmetric-raw": (16,16), "asymmetric-gzip": (16,16), "wallpaper-80x128": (80,128), "wallpaper-160x256": (160,256), "wallpaper-400x800": (400,800)}
           expected = {f"{fixture}-{path}.rgba" for fixture in fixtures for path in ("direct", "client")}
-          variants = ("baseline", "candidate") + tuple(f"{v}-full" for v in ("baseline", "candidate") if full_results[v])
+          variants = ("baseline", "candidate", "baseline-full", "candidate-full")
           for name in variants:
               assert {p.name for p in (directory / name).iterdir()} == expected
           lines = ["| Actual fixture | Pixels | Mac baseline and candidate SHA256 (native client RGBA) | Nonzero alpha |",
@@ -479,9 +492,11 @@ jobs:
               summary.write("### Supplemental explicit macOS 13.0 deployment on Intel (not project minimum 10.13)\n\n")
               summary.write(f"### Focused native Mac package tests: {len(wanted)}/{len(wanted)} candidate AND baseline (none skipped)\n\n")
               summary.write("\n\n".join(full_proofs)+"\n\n")
+              summary.write(f"Known stock failure classification: candidate {sorted(failure_sets['candidate'])}, baseline {sorted(failure_sets['baseline'])}; no new failures = {no_new_failures}. Full-suite green still required, not bypassed.\n\n")
               summary.write("Five real fixtures, full premultiplied RGBA equality: Mac native direct decoder and headless package client, candidate vs exact prior production, including both independent full test runs.\n\n")
               summary.write("\n".join(lines)+"\n\n")
               summary.write("Same upright asymmetric pixels/canvas as the actual Linux confined regression. No full Linux-vs-Mac byte comparison or signed Mac service/app test is claimed.\n")
+          assert no_new_failures, failure_sets
           assert full_ok, full_proofs
           PY
           # The probe was never tracked, and all baseline product bytes were restored.
