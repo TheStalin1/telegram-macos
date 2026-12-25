@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      APP_SHA: e43024006ab1061edae1c2da61fc48ef8bc21662
+      APP_SHA: 8690ecb0485ff494886b2540c3f0193b1e23ed16
       # Official public iOS fallback, immutable revision, not the private app gitlink.
       IOS_SHA: d97259c9d03100d284a1a1fe1da3428795872cfc
       RUSTUP_TOOLCHAIN: '1.100.0'
@@ -36,11 +36,25 @@ jobs:
           persist-credentials: false
           submodules: false
           fetch-depth: 1
-      - name: Require immutable official public source and host linker prerequisite
+      - name: Require immutable official public source and repaired API/linker prerequisites
         working-directory: app
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$APP_SHA"
+          # The owner confirmed the public ApiEnvironment.ownFolder omission repaired
+          # from 983be877bb. The two former native jobs failed on the stock missing
+          # declaration. Require the exact corrected public source; never add an overlay.
+          test "$(git hash-object packages/ApiCredentials/Sources/ApiCredentials/Config.swift)" = "ef11aaa616ea31e5963839627eadd336dde7c4d0"
+          grep -Fx '    public static var ownFolder: URL?' packages/ApiCredentials/Sources/ApiCredentials/Config.swift
+          test "$(git hash-object packages/OnDeviceSpeech/Sources/OnDeviceSpeech/SpeechModels.swift)" = "83cc7590b63694abb62feba985fdc4031b9dacf7"
+          grep -F 'ApiEnvironment.ownFolder' packages/OnDeviceSpeech/Sources/OnDeviceSpeech/SpeechModels.swift
+          test "$(git rev-parse HEAD:packages/Loom)" = "905d747540d8f0f0550330a4242be35c839dbdd6"
+          test "$(git rev-parse HEAD:tools/agent-harness)" = "f780baafd3a8a3a650ea7763d68de0058f640b03"
+          test "$(git rev-parse HEAD:third-party/widget-sandbox)" = "2af83247afa3e645f0c8d324b1564911dc63653d"
+          test "$(git rev-parse HEAD:submodules/tg_owt)" = "cb21243c395c3dc28642c19fb7e8d8fd6f01acae"
+          test "$(git rev-parse HEAD:submodules/tgcalls)" = "15d8b7405754b39d4165f87ed31a3039f1e770a7"
+          test "$(git rev-parse HEAD:submodules/tlottie)" = "92df98dc209bc39b1e567ec74a8c86a0af5239de"
+          test "$(git rev-parse HEAD:submodules/telegram-ios)" = "32c67f0439d687ab81fb288ec40ca7df5f9d5e8b"
           { git rev-parse HEAD; git show -s --format=%s HEAD; git ls-tree HEAD packages/Loom tools/agent-harness third-party/widget-sandbox submodules/tg_owt submodules/tgcalls submodules/tlottie submodules/telegram-ios; } | tee ../evidence/app-pins.log
           for f in packages/TelegramHost/build.py packages/TelegramHost/Package.swift packages/FeatureScreensUI/Package.swift packages/AppWiring/Package.swift packages/TelegramHost/Tests/TelegramTests/ScreensTests.swift; do
             printf '%s %s\n' "$(git hash-object "$f")" "$f"
@@ -254,7 +268,7 @@ jobs:
           PY
           cat evidence/control-result.log >> "$GITHUB_STEP_SUMMARY"
       - name: Verify source remains stock except expressly supplied test patch
-        if: success() && hashFiles('evidence/host-build-test.exit') != ''
+        if: always() && hashFiles('evidence/host-build-test.exit') != ''
         working-directory: app
         run: |
           set -euo pipefail
