@@ -273,9 +273,9 @@ final class ScreensTests: XCTestCase {
             let index = try XCTUnwrap(elements.firstIndex { $0["id"] as? String == "accent" && $0["visible"] as? Bool == true })
             let depth = try XCTUnwrap(elements[index]["depth"] as? Int)
             let label = try XCTUnwrap(elements[index]["label"] as? String)
-            // The local accent tile has a color rectangle and no thumbnail. Its only image is the selection checkmark.
-            let children = elements.dropFirst(index + 1).prefix { ($0["depth"] as? Int ?? -1) > depth }
-            return (label, children.contains { $0["kind"] as? String == "image" && $0["visible"] as? Bool == true })
+            let descendants = elements.dropFirst(index + 1).prefix { ($0["depth"] as? Int ?? -1) > depth }
+            let selectionCheckmark = descendants.contains { $0["kind"] as? String == "image" && $0["visible"] as? Bool == true }
+            return (label, selectionCheckmark)
         }
         let before = try accent(capture())
         XCTAssertFalse(before.selected)
