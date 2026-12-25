@@ -1,4 +1,4 @@
-name: LottiePlayer actual engine-backed native parity
+name: LottiePlayer actual engine-backed native parity (accepted fixture #3922)
 on:
   push:
     branches: [dot-lottieplayer-native-ci]
@@ -107,6 +107,59 @@ jobs:
           grep -F 'Swift version 6.4.4' ../evidence/toolchain.log
           grep -F 'x86_64' ../evidence/toolchain.log
           printf 'TELEGRAM_ENGINE=%s\n' "$RUNNER_TEMP/engine" >> "$GITHUB_ENV"
+      - name: Apply exact maintainer-accepted PR 3922 test fixture for both phases (CI only)
+        working-directory: app
+        run: |
+          set -euo pipefail
+          fixture='packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift'
+          test "$(git rev-parse "$BASE_SHA:$fixture")" = "44994cf270c599b594b03e9be051f0ee6ba0d43a"
+          test "$(git rev-parse "$APP_SHA:$fixture")" = "44994cf270c599b594b03e9be051f0ee6ba0d43a"
+          test "$(git hash-object "$fixture")" = "44994cf270c599b594b03e9be051f0ee6ba0d43a"
+          cat > ../evidence/accepted-3922.patch <<'PATCH'
+          diff --git a/packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift b/packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift
+          index 44994cf..c061357 100644
+          --- a/packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift
+          +++ b/packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift
+          @@ -22,14 +22,22 @@ final class IsolatedVideoSourceTests: XCTestCase {
+           
+               private func count(_ kind: MediaDecodeCommand.Kind) -> Int { lock.withLock { commands.filter { $0 == kind }.count } }
+           
+          +    private static func encoded(_ reply: MediaDecodeReply) -> Data {
+          +        #if canImport(MacVideoPixels)
+          +        return reply.data
+          +        #else
+          +        return MediaDecodeFrames.message(reply).data
+          +        #endif
+          +    }
+          +
+               private func open(busy: Int, isCancelled: @escaping () -> Bool = { false }) {
+                   helpers.handle(IsolatedHelper.mediaDecode.name) { [self] request, answer in
+                       guard let kind = MediaDecodeCommand.Kind(request.operation) else { return answer(.failure(.malformedInput)) }
+                       lock.withLock { commands.append(kind) }
+                       switch kind {
+          -            case .open: answer(.reply(MediaDecodeReply(.opened, info: [64, 48, 0, 0, 1, 1, 0, Int64(bitPattern: 1.0.bitPattern)] + Array(repeating: 0, count: 8)).data))
+          -            case .read: answer(.reply(MediaDecodeReply(count(.read) > busy ? .ended : .busy).data))
+          -            default: answer(.reply(MediaDecodeReply(.done).data))
+          +            case .open: answer(.reply(Self.encoded(MediaDecodeReply(.opened, info: [64, 48, 0, 0, 1, 1, 0, Int64(bitPattern: 1.0.bitPattern)] + Array(repeating: 0, count: 8)))))
+          +            case .read: answer(.reply(Self.encoded(MediaDecodeReply(count(.read) > busy ? .ended : .busy))))
+          +            default: answer(.reply(Self.encoded(MediaDecodeReply(.done))))
+                       }
+                   }
+                   let answered = expectation(description: "answered")
+          @@ -51,6 +59,7 @@ final class IsolatedVideoSourceTests: XCTestCase {
+               func testACancelledOpenStopsAskingForTheFirstPicture() {
+                   open(busy: .max) { [self] in count(.read) > 3 }
+                   let asked = count(.read)
+          +        XCTAssertGreaterThan(asked, 3)
+                   RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+                   XCTAssertEqual(count(.read), asked)
+               }
+          PATCH
+          git apply --check ../evidence/accepted-3922.patch
+          git apply ../evidence/accepted-3922.patch
+          test "$(git hash-object "$fixture")" = "c0613572be0efb75cc26308d16d71327e2b1ae25"
+          test "$(git diff --name-only --ignore-submodules=all)" = "$fixture"
+          printf '%s\n' 'Both native test phases use the exact publicly accepted #3922 test fixture (PR head 7b8ee42abb861415d5d7aa28aa1d61d3caacd47a; reviewer acknowledgement 8069785537; beta 8bfb4b8a0b). This is only a CI worktree overlay, not part of the candidate branch.' | tee ../evidence/fixture-provenance.log
       - name: Stage actual TelegramEngine and native Rust engine
         working-directory: app
         run: |
@@ -208,7 +261,9 @@ jobs:
           old, new = (json.loads(os.environ[k]) for k in ('EXPECTED_OLD','EXPECTED_NEW'))
           tests={'packages/LottiePlayer/Tests/LottiePlayerTests/LottiePlayerStateTests.swift','packages/LottiePlayer/Tests/LottiePlayerTests/LottieFrameBytesTests.swift'}
           def git(*args): return subprocess.check_output(['git',*args],text=True).strip()
-          assert set(git('diff','--name-only','--ignore-submodules=all',os.environ['BASE_SHA']).splitlines())==tests
+          fixture='packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift'
+          assert git('hash-object',fixture)=='c0613572be0efb75cc26308d16d71327e2b1ae25', fixture
+          assert set(git('diff','--name-only','--ignore-submodules=all',os.environ['BASE_SHA']).splitlines())==tests|{fixture}
           for path, digest in old.items(): assert git('hash-object',path)==(new[path] if path in tests else digest), path
           PYTHON
           set +e
@@ -262,7 +317,9 @@ jobs:
                   check(name not in outcomes, f'{phase} duplicate test {name}')
                   outcomes[name]=status
               check(set(outcomes)==expected,f'{phase} execution inventory mismatch: missing={sorted(expected-set(outcomes))}; extra={sorted(set(outcomes)-expected)}')
-              check(re.search(r'Executed '+str(len(expected))+r' tests, with \d+ failures', log) is not None,f'{phase} total XCTest count missing')
+              bundle_totals=re.findall(r"Test Suite 'All tests' (passed|failed)[^\n]*\n\s*Executed (\d+) tests?, with (\d+) failures",log)
+              check(bool(bundle_totals) and sum(int(count) for _,count,_ in bundle_totals)==len(expected), f'{phase} per-bundle XCTest totals mismatch: {bundle_totals}')
+              check(all(status=='passed' and int(failed)==0 for status,_,failed in bundle_totals),f'{phase} a real XCTest bundle failed: {bundle_totals}')
               counts={status:sum(v==status for v in outcomes.values()) for status in ('passed','failed','skipped')}
               actual_code=int((p/f'{phase}.exit').read_text())
               check(actual_code==0,f'{phase} test command exit {actual_code}')
@@ -279,13 +336,14 @@ jobs:
               if any(exits.values()):
                   failures.append(f'{lint} failed; see exact diagnostic diff')
                   lines.append('\n'.join(difflib.unified_diff((p/f'baseline-{lint}.log').read_text().splitlines(),(p/f'candidate-{lint}.log').read_text().splitlines(),fromfile='baseline',tofile='candidate')))
-          summary='Actual engine-backed Linux LottiePlayer + LottieFrameStorage:\n'+'\n'.join(lines+['Blocker: '+e for e in failures])+'\n'
+          summary='Actual engine-backed Linux LottiePlayer + LottieFrameStorage (both phases with CI-only accepted PR #3922 fixture):\n'+'\n'.join(lines+['Blocker: '+e for e in failures])+'\n'
           print(summary)
           (p/'verdict.txt').write_text(summary)
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write(summary)
           assert not failures,failures
           PYTHON
           git restore --source="$APP_SHA" --worktree -- packages/LottiePlayer/Sources/LottiePlayer/LottiePlayer.swift
+          git restore --source="$APP_SHA" --worktree -- packages/LottiePlayer/Tests/LottiePlayerTests/IsolatedVideoSourceTests.swift
           test -z "$(git status --porcelain --untracked-files=no --ignore-submodules=all)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
