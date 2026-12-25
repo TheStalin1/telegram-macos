@@ -1,0 +1,340 @@
+name: DocumentRecords official native package parity
+# Fork-only verification. This workflow must never be in the product PR.
+on:
+  push:
+    branches: [dot-document-records-native-ci]
+    paths: [.github/workflows/document-records-native.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: document-records-native-pinned-check
+  cancel-in-progress: false
+jobs:
+  document-records:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-document-records-native-ci' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            native: linux
+          - runner: macos-26-intel
+            native: mac-portable
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE_SHA: b16a812723fde80946a386e649c4aa4413784014
+      CANDIDATE_SHA: d62ec0be57e68a5ef4cec9f198ec873538818525
+      CANDIDATE_TREE: c8f342c27287a81c1e6d8ced743bb349fce8ad00
+      LOOM_SHA: 2f937cd393fc6c60fe5b44897e75e08e717b80ac
+      DICTATOR_SHA: f780baafd3a8a3a650ea7763d68de0058f640b03
+      CANDIDATE_EXPECTED_BLOBS: '{"packages/DocumentXPC/Sources/DocumentRecords/DocumentAttributedText.swift":"f2b0ff91dd1d3ff8098b38caa719d24babaad525","packages/DocumentXPC/Sources/DocumentRecords/DocumentInlineMarkdown.swift":"cb6282982ad5bf312a4e67529feb003c41ed02b2","packages/DocumentXPC/Sources/DocumentRecords/DocumentMarkdownText.swift":"e37a7828c68b2e9e9ecaf6366164c232b01b7ebb","packages/DocumentXPC/Sources/DocumentRecords/DocumentTextPolicy.swift":"09ef4bae667d38db4ce18ffa67946f7eaea642d0","packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentMarkdownTextTests.swift":"ad092821790b77be1f2d85435225d201d6eb34db"}'
+      BASE_EXPECTED_BLOBS: '{"packages/DocumentXPC/Sources/DocumentRecords/DocumentAttributedText.swift":"d5cb184a85b64b02c9e1235ac5a8528a4ccfdb91","packages/DocumentXPC/Sources/DocumentRecords/DocumentInlineMarkdown.swift":"c34d94faf003c2a6c9f5e75b985241d123aefa78","packages/DocumentXPC/Sources/DocumentRecords/DocumentMarkdownText.swift":"675cda2412982cedfe788a25a02f359fa7150e28","packages/DocumentXPC/Sources/DocumentRecords/DocumentTextPolicy.swift":"1a6b3b8d4586b084483f971aeb58b8602fe9ee16","packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentMarkdownTextTests.swift":"35e29f27aee225e3d67804dd1074df7e9da568f6"}'
+      SWIFT_ARCHIVE_SHA256: d43c5cd756284117b617ffc7a2bfa262073c2777eb13c26ef5f2fc68b6e28ef6
+      NATIVE: ${{ matrix.native }}
+    steps:
+      - name: Record actual runner and verify native prerequisites
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          mkdir -p "$RUNNER_TEMP/document-evidence"
+          { date -u; uname -a; df -h; } | tee "$RUNNER_TEMP/document-evidence/machine.log"
+          if [ "$NATIVE" = linux ]; then
+            cat /etc/os-release | tee -a "$RUNNER_TEMP/document-evidence/machine.log"
+            test "$(id -u)" -ne 0
+            # Required for real confined DocumentProcessTests. Never alter sandbox policy.
+            python3 - <<'PY' | tee "$RUNNER_TEMP/document-evidence/landlock.log"
+          import ctypes
+          libc = ctypes.CDLL(None, use_errno=True)
+          libc.syscall.restype = ctypes.c_long
+          version = libc.syscall(ctypes.c_long(444), ctypes.c_void_p(0), ctypes.c_size_t(0), ctypes.c_uint(1))
+          assert version >= 1, (version, ctypes.get_errno())
+          print('Landlock ABI', version)
+          with open('/proc/self/status') as f:
+              fields = {line.partition(':')[0]: line.partition(':')[2].strip() for line in f}
+          for key in ('Seccomp', 'Seccomp_filters', 'NoNewPrivs'):
+              assert key in fields, key
+              print(key, fields[key])
+          PY
+          else
+            sw_vers | tee -a "$RUNNER_TEMP/document-evidence/machine.log"
+            test -d /Applications/Xcode_26.6.app/Contents/Developer
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+            xcodebuild -version | tee "$RUNNER_TEMP/document-evidence/xcode.log"
+            grep -Fx 'Xcode 26.6' "$RUNNER_TEMP/document-evidence/xcode.log"
+            grep -Fx 'Build version 17F113' "$RUNNER_TEMP/document-evidence/xcode.log"
+            printf 'DEVELOPER_DIR=%s\nLOOM_PORTABLE=1\n' "$DEVELOPER_DIR" >> "$GITHUB_ENV"
+            echo 'Native Mac runner, explicit official portable manifest subset; NOT full Mac native document services.'
+          fi
+      - name: Checkout the immutable candidate and base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: app
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 64
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitmodules
+            /packages/
+            /tools/
+            /Resources/data/
+            /Telegram-Mac/en.lproj/Localizable.strings
+      - name: Verify the exact candidate, production deletion, and pinned dependencies
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse "$BASE_SHA:packages/Loom")" = "$LOOM_SHA"
+          test "$(git rev-parse HEAD:tools/agent-harness)" = "$DICTATOR_SHA"
+          test "$(git rev-parse "$BASE_SHA:tools/agent-harness")" = "$DICTATOR_SHA"
+          git diff --check "$BASE_SHA" "$CANDIDATE_SHA"
+          git diff --stat "$BASE_SHA" "$CANDIDATE_SHA" | tee "$RUNNER_TEMP/document-evidence/diff.log"
+          python3 - <<'PY' | tee -a "$RUNNER_TEMP/document-evidence/diff.log"
+          import json, os, re, subprocess
+          from pathlib import Path
+          base, candidate = os.environ['BASE_SHA'], os.environ['CANDIDATE_SHA']
+          new, old = map(lambda key: json.loads(os.environ[key]), ('CANDIDATE_EXPECTED_BLOBS', 'BASE_EXPECTED_BLOBS'))
+          src = 'packages/DocumentXPC/Sources/DocumentRecords/'
+          tests = 'packages/DocumentXPC/Tests/DocumentRecordsTests/'
+          expected = {src+name+'.swift' for name in ('DocumentAttributedText','DocumentInlineMarkdown','DocumentMarkdownText','DocumentTextPolicy')} | {tests+'DocumentMarkdownTextTests.swift'}
+          def git(*args): return subprocess.check_output(['git', *args], text=True).strip()
+          assert set(new) == set(old) == expected, (new, old)
+          assert set(git('diff','--name-only',base,candidate).splitlines()) == expected
+          for path in expected:
+              assert re.fullmatch('[a-f0-9]{40}', new[path]) and re.fullmatch('[a-f0-9]{40}', old[path]), path
+              assert git('rev-parse', f'{candidate}:{path}') == new[path], path
+              assert git('rev-parse', f'{base}:{path}') == old[path], path
+              assert git('hash-object', path) == new[path], path
+          lines = [line.split('\t') for line in git('diff','--numstat',base,candidate).splitlines()]
+          production = sum(int(add)-int(remove) for add,remove,path in lines if path.startswith(src))
+          assert production < 0, production
+          print('Exact five reviewed source/test changes; production net Swift lines', production)
+          names = re.compile(r'\bfunc\s+(test\w+)\s*\(')
+          current = sorted(name for p in Path(tests).glob('*.swift') for name in names.findall(p.read_text()))
+          baseline = sorted(name for p in Path(tests).glob('*.swift') for name in names.findall(git('show',base+':'+str(p))))
+          assert len(baseline) == 40 and len(set(baseline)) == 40, baseline
+          assert len(current) == 41 and set(baseline) < set(current) and len(set(current)) == 41, current
+          assert 'testAllTextRecordsUseUTF16ScalarBoundaries' in current
+          (Path(os.environ['RUNNER_TEMP'])/'document-evidence'/'expected-record-tests.txt').write_text('\n'.join(current)+'\n')
+          PY
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR_SHA"
+          test -d tools/agent-harness/Packages
+          test -z "$(git status --porcelain --untracked-files=no)"
+          { git ls-tree HEAD packages/Loom tools/agent-harness; git rev-parse HEAD; git show -s --format=%s HEAD; } | tee "$RUNNER_TEMP/document-evidence/pins.log"
+      - name: Install pinned Swift and genuine portable helper dependencies (Linux)
+        if: matrix.native == 'linux'
+        run: |
+          set -euo pipefail
+          test "$(df --output=avail -k "$RUNNER_TEMP" | tail -1)" -ge $((9 * 1024 * 1024))
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang pkg-config libcurl4-openssl-dev libicu-dev libxml2-dev libsqlite3-dev libedit-dev zlib1g-dev libncurses-dev libfreetype6-dev libfontconfig1-dev fonts-dejavu-core tesseract-ocr tesseract-ocr-eng libtesseract5 liblept5
+          archive="$RUNNER_TEMP/document-swift.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 1800 \
+            https://download.swift.org/swift-6.4.4-release/ubuntu2404/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-ubuntu24.04.tar.gz \
+            --output "$archive"
+          echo "$SWIFT_ARCHIVE_SHA256  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/document-swift"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/document-swift" --strip-components=1
+          rm "$archive"
+          export PATH="$RUNNER_TEMP/document-swift/usr/bin:$PATH"
+          swift --version | tee "$RUNNER_TEMP/document-evidence/swift.log"
+          grep -F 'Swift version 6.4.4' "$RUNNER_TEMP/document-evidence/swift.log"
+          echo "$RUNNER_TEMP/document-swift/usr/bin" >> "$GITHUB_PATH"
+          tesseract --version | tee "$RUNNER_TEMP/document-evidence/tesseract.log"
+          tesseract --list-langs | tee -a "$RUNNER_TEMP/document-evidence/tesseract.log"
+          grep -x 'eng' "$RUNNER_TEMP/document-evidence/tesseract.log"
+      - name: Verify official package manifest and run dependency lint
+        working-directory: app
+        run: |
+          set -euo pipefail
+          swift --version | tee "$RUNNER_TEMP/document-evidence/swift.log"
+          if [ "$NATIVE" = linux ]; then grep -F 'Swift version 6.4.4' "$RUNNER_TEMP/document-evidence/swift.log"; fi
+          scratch="$RUNNER_TEMP/document-spm"
+          swift package --package-path packages/DocumentXPC --scratch-path "$scratch" --manifest-cache none dump-package > "$RUNNER_TEMP/document-evidence/manifest.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          manifest = json.loads((Path(os.environ['RUNNER_TEMP'])/'document-evidence'/'manifest.json').read_text())
+          targets = {t['name']:t['type'] for t in manifest['targets']}
+          assert targets.get('DocumentRecords') == 'regular' and targets.get('DocumentRecordsTests') == 'test', targets
+          for target in ('DocumentClientCoreTests','DocumentImportCoreTests','DocumentTextCoreTests','DocumentMessagesTests'):
+              assert targets.get(target) == 'test', (target, targets)
+          if os.environ['NATIVE'] == 'linux':
+              assert targets.get('DocumentProcessTests') == 'test', targets
+              assert targets.get('DocumentXPCTests') == 'test', targets
+              for name in ('DocumentService','DocumentFastService','DocumentRecognitionService'):
+                  assert targets.get(name) == 'executable', (name, targets)
+          else:
+              assert all(name not in targets for name in ('DocumentXPC','DocumentNative','DocumentServer','DocumentXPCTests','DocumentProcessTests')), targets
+          print('Verified actual package manifest targets:', targets)
+          PY
+          set +e
+          python3 -B tools/lint-deps --ci 2>&1 | tee "$RUNNER_TEMP/document-evidence/candidate-lint-deps.log"
+          lint=${PIPESTATUS[0]}
+          set -e
+          echo "$lint" > "$RUNNER_TEMP/document-evidence/candidate-lint-deps.exit"
+      - name: Candidate actual focused tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/document-evidence"
+          scratch="$RUNNER_TEMP/document-spm"
+          swift test --package-path packages/DocumentXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
+            --filter DocumentRecordsTests --xunit-output "$session/candidate-records.xml" 2>&1 | tee "$session/candidate-records.log"
+          python3 - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          d = Path(os.environ['RUNNER_TEMP'])/'document-evidence'
+          expected = (d/'expected-record-tests.txt').read_text().splitlines()
+          cases = list(ET.parse(d/'candidate-records.xml').iter('testcase'))
+          names = [re.split(r'[./]', c.attrib['name'])[-1] for c in cases]
+          assert sorted(names) == expected, names
+          assert all(all(c.find(tag) is None for tag in ('failure','error','skipped')) for c in cases)
+          print(f'CANDIDATE actual official DocumentRecordsTests: {len(cases)}/{len(expected)} passed, 0 skipped')
+          PY
+      - name: Candidate actual whole available package tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/document-evidence"
+          scratch="$RUNNER_TEMP/document-spm"
+          # Same actual build; do not silently substitute a minimal manifest.
+          set +e
+          swift test --package-path packages/DocumentXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 --skip-build --parallel --num-workers 1 \
+            --xunit-output "$session/candidate-all.xml" 2>&1 | tee "$session/candidate-all.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          echo "$result" > "$session/candidate-all.exit"
+          test -s "$session/candidate-all.xml"
+          # A full-suite failure is diagnosed against the same stock package below.
+      - name: Restore only the four original production files; retain identical new tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          src=packages/DocumentXPC/Sources/DocumentRecords
+          git restore --source="$BASE_SHA" --worktree -- "$src/DocumentAttributedText.swift" "$src/DocumentInlineMarkdown.swift" "$src/DocumentMarkdownText.swift" "$src/DocumentTextPolicy.swift"
+          python3 - <<'PY'
+          import json, os, subprocess
+          old = json.loads(os.environ['BASE_EXPECTED_BLOBS'])
+          new = json.loads(os.environ['CANDIDATE_EXPECTED_BLOBS'])
+          expected = 'packages/DocumentXPC/Tests/DocumentRecordsTests/DocumentMarkdownTextTests.swift'
+          def git(*args): return subprocess.check_output(['git',*args],text=True).strip()
+          assert git('diff','--name-only',os.environ['BASE_SHA']).splitlines() == [expected]
+          for path, digest in old.items():
+              assert git('hash-object',path) == (new[path] if path==expected else digest), path
+          PY
+          set +e
+          python3 -B tools/lint-deps --ci 2>&1 | tee "$RUNNER_TEMP/document-evidence/baseline-lint-deps.log"
+          lint=${PIPESTATUS[0]}
+          set -e
+          echo "$lint" > "$RUNNER_TEMP/document-evidence/baseline-lint-deps.exit"
+      - name: Exact stock production passes the same actual focused tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/document-evidence"
+          scratch="$RUNNER_TEMP/document-spm"
+          swift test --package-path packages/DocumentXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
+            --filter DocumentRecordsTests --xunit-output "$session/baseline-records.xml" 2>&1 | tee "$session/baseline-records.log"
+          python3 - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          d = Path(os.environ['RUNNER_TEMP'])/'document-evidence'
+          expected = (d/'expected-record-tests.txt').read_text().splitlines()
+          cases = list(ET.parse(d/'baseline-records.xml').iter('testcase'))
+          names = [re.split(r'[./]', c.attrib['name'])[-1] for c in cases]
+          assert sorted(names) == expected, names
+          assert all(all(c.find(tag) is None for tag in ('failure','error','skipped')) for c in cases)
+          print(f'BASELINE exact stock production with same public tests: {len(cases)}/{len(expected)} passed, 0 skipped')
+          PY
+      - name: Exact stock production actual whole available package tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          session="$RUNNER_TEMP/document-evidence"
+          scratch="$RUNNER_TEMP/document-spm"
+          set +e
+          swift test --package-path packages/DocumentXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 --skip-build --parallel --num-workers 1 \
+            --xunit-output "$session/baseline-all.xml" 2>&1 | tee "$session/baseline-all.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          echo "$result" > "$session/baseline-all.exit"
+          test -s "$session/baseline-all.xml"
+      - name: Report and compare actual execution counts, failures and skips
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          d = Path(os.environ['RUNNER_TEMP'])/'document-evidence'
+          def results(phase):
+              cases = list(ET.parse(d/f'{phase}-all.xml').iter('testcase'))
+              outcomes = {}
+              for c in cases:
+                  key = (c.attrib.get('classname',''),c.attrib['name'])
+                  assert key not in outcomes, key
+                  status = next((tag for tag in ('failure','error','skipped') if c.find(tag) is not None),'pass')
+                  outcomes[key] = status
+              actual = {re.split(r'[./]', key[1])[-1] for key in outcomes}
+              expected = set((d/'expected-record-tests.txt').read_text().splitlines())
+              assert expected <= actual and len(cases)>len(expected), (phase,len(cases))
+              assert all(outcomes[key]=='pass' for key in outcomes if re.split(r'[./]',key[1])[-1] in expected)
+              if os.environ['NATIVE']=='linux':
+                  assert 'testTheProgramsRunLockedDownWithLimits' in actual, 'Real process tests absent'
+                  assert all(outcomes[k]=='pass' for k in outcomes if re.split(r'[./]',k[1])[-1]=='testTheProgramsRunLockedDownWithLimits'), 'real helper lockdown test did not pass'
+              errors = [k for k,v in outcomes.items() if v in ('failure','error')]
+              skips = [k for k,v in outcomes.items() if v=='skipped']
+              passed = sum(v=='pass' for v in outcomes.values())
+              exit_code = int((d/f'{phase}-all.exit').read_text())
+              print(phase,'pass',passed,'fail/error',len(errors),'skip',len(skips),'exit',exit_code,'total',len(cases))
+              print('fail/error cases', errors, 'skip cases', skips)
+              # A nonzero command exit not explained by an actual failure is not a valid test result.
+              assert (exit_code==0) == (not errors), (phase,exit_code,errors)
+              return outcomes, errors, skips, passed
+          candidate, ce, cs, cp = results('candidate')
+          baseline, be, bs, bp = results('baseline')
+          assert candidate.keys() == baseline.keys(), (candidate.keys()-baseline.keys(),baseline.keys()-candidate.keys())
+          differing = [(k,baseline[k],candidate[k]) for k in candidate if candidate[k]!=baseline[k]]
+          assert not differing, differing
+          summary = f"{os.environ['NATIVE']} official manifest; focused 41/41 on both exact source versions. Whole package available suite: candidate {cp}/{len(candidate)} pass, {len(ce)} fail/error, {len(cs)} skip; exact baseline {bp}/{len(baseline)} pass, {len(be)} fail/error, {len(bs)} skip. Identical test outcomes."
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write(summary+'\n')
+          candidate_lint = int((d/'candidate-lint-deps.exit').read_text())
+          baseline_lint = int((d/'baseline-lint-deps.exit').read_text())
+          print('lint-deps exits: candidate', candidate_lint, 'exact stock production', baseline_lint)
+          if candidate_lint or baseline_lint:
+              import difflib
+              c = (d/'candidate-lint-deps.log').read_text().splitlines()
+              b = (d/'baseline-lint-deps.log').read_text().splitlines()
+              print('Lint diagnostic diff:')
+              print('\n'.join(difflib.unified_diff(b,c,fromfile='baseline',tofile='candidate')))
+          assert not ce and not be, 'Whole suite has failures on candidate and baseline. Inspect actual logs; do not report all-green.'
+          assert candidate_lint == baseline_lint == 0, 'lint-deps was not green in candidate and baseline. Inspect exact diagnostics.'
+          PY
+          git restore --source="$CANDIDATE_SHA" --worktree -- packages/DocumentXPC/Sources/DocumentRecords
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Upload evidence from actual commands
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: document-records-${{ matrix.native }}-evidence
+          path: ${{ runner.temp }}/document-evidence/
+          if-no-files-found: warn
+          retention-days: 7
