@@ -116,7 +116,7 @@ jobs:
           assert '#'+pin in (p/'Cargo.lock').read_text(), 'Cargo.lock must record the same GPUI revision'
           print('GPUI exact locked revision',pin)
           PY
-          { swift --version; rustc -Vv; cargo --version; lld-18 --version; } | tee ../evidence/toolchain.log
+          { swift --version; rustc -Vv; cargo --version; ld.lld-18 --version; } | tee ../evidence/toolchain.log
           grep -F 'Swift version 6.4.4' ../evidence/toolchain.log
           grep -F 'x86_64' ../evidence/toolchain.log
           df -h | tee ../evidence/disk-after-source.log
