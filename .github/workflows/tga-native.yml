@@ -1,0 +1,254 @@
+name: TGA native Linux verification
+# Fork CI only. Never include this workflow in the product PR.
+on:
+  push:
+    branches: [dot-tga-native-ci]
+    paths: [.github/workflows/tga-native.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tga-native-pinned-check
+  cancel-in-progress: false
+
+jobs:
+  image-decode:
+    if: github.repository == 'TheStalin1/telegram-macos' && github.ref == 'refs/heads/dot-tga-native-ci' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CANDIDATE_SHA: 0265875c3523487b83915b1752e52e25d1fdb9a0
+      BASE_SHA: ca5004c3bd18b1c7c94a93b4542ba86a1835d9d7
+      LOOM_SHA: 14e930c1fc31f2c54bce8c900900726383fa1b68
+      CANDIDATE_TREE: 4347f79203bb01d12e0df3832aab588adae8b8a6
+      SWIFT_ARCHIVE_SHA256: d43c5cd756284117b617ffc7a2bfa262073c2777eb13c26ef5f2fc68b6e28ef6
+      RUSTUP_TOOLCHAIN: '1.100.0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_NET_RETRY: '2'
+    steps:
+      - name: Native runner prerequisites — no sandbox changes
+        run: |
+          set -euo pipefail
+          uname -a
+          test "$(uname -m)" = x86_64
+          test "$(id -u)" -ne 0
+          df -h "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import ctypes, os
+          libc = ctypes.CDLL(None, use_errno=True)
+          libc.syscall.restype = ctypes.c_long
+          version = libc.syscall(ctypes.c_long(444), ctypes.c_void_p(0), ctypes.c_size_t(0), ctypes.c_uint(1))
+          if version < 1:
+              errno = ctypes.get_errno()
+              raise SystemExit(f"BLOCKED: Landlock ABI query returned {version}, errno={errno}; no helper tests run")
+          print(f"Landlock ABI: {version}")
+          with open("/proc/self/status") as f:
+              fields = {line.partition(":")[0]: line.partition(":")[2].strip() for line in f}
+          for field in ("Seccomp", "Seccomp_filters", "NoNewPrivs"):
+              print(f"{field}: {fields.get(field)}")
+          assert "Seccomp" in fields and "Seccomp_filters" in fields, "BLOCKED: kernel seccomp status unavailable"
+          PY
+      - name: Checkout the immutable candidate and its base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheStalin1/telegram-macos
+          ref: 0265875c3523487b83915b1752e52e25d1fdb9a0
+          persist-credentials: false
+          fetch-depth: 16
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitmodules
+            /core-xprojects/loom-media/
+            /packages/BoundedInflate/
+            /packages/ImageDecodeXPC/
+            /packages/Loom
+            /packages/PlatformIsolation/
+            /packages/PlatformServices/
+            /packages/Strings/
+            /packages/Svg/
+            /packages/SwiftMath/
+            /Resources/data/builtin-wallpaper-svg
+      - name: Verify the exact candidate and pinned Loom
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$CANDIDATE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM_SHA"
+          test "$(git rev-parse "$BASE_SHA:packages/Loom")" = "$LOOM_SHA"
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git diff --check "$BASE_SHA" "$CANDIDATE_SHA"
+          git diff --stat "$BASE_SHA" "$CANDIDATE_SHA"
+          python3 - <<'PY'
+          import os, subprocess
+          expected = ["packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift","packages/ImageDecodeXPC/Sources/ImageDecodeService/TruevisionTarga.swift","packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/TruevisionTargaProcessTests.swift"]
+          result = subprocess.check_output(["git", "diff", "--name-only", os.environ["BASE_SHA"], os.environ["CANDIDATE_SHA"]], text=True)
+          assert sorted(result.splitlines()) == expected, result
+          PY
+          sha256sum --check <<'HASHES'
+          0583bd6027ebabb9659ea6de5e7948d89f52cdec6439bf88d11960df4ede5b27  .gitmodules
+          6b56e5b5a31081d46a4b7c6d503c11235f37499486294c77753f8d25af0c520d  Resources/data/builtin-wallpaper-svg
+          10dc05bb98cf8ae9291b086645c4ba6aa35cfeb2cddd0be72062b4914f90d52a  core-xprojects/loom-media/build.sh
+          7cb72a53e85c6de83f531fed834ff206ca38192e196530713506e9a7f0a5b6c7  packages/ImageDecodeXPC/Package.swift
+          74089c660b8e86eafdae96557337cf2d0eb2303338d0c40f5bcf765966f186de  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          9e349d20a92e56c0ea6db2be6404c691c258432d628d298df1e49575bc725e8b  packages/ImageDecodeXPC/Sources/ImageDecodeService/TruevisionTarga.swift
+          c5040e34bba7011a003e590c080a5097347a24bbe19e88ee156816b6a20c99b9  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/AnimatedPictureProcessTests.swift
+          fa2e88f7cb204fd995b8fac5e53d986559c9e262ad516f6ae6c0413d142c0eea  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          79c913410d7a0e511adf9decbca2b133dd83eaba1c39c4a7ea1ac3c6e01d2728  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/PictureSample.swift
+          d5a773d2397cca8fab49aba24bbf221a5010e04e4d898fba306d0d25cf8bb6ba  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/TruevisionTargaProcessTests.swift
+          HASHES
+      - name: Install public build dependencies and pinned native toolchains
+        run: |
+          set -euo pipefail
+          # Refuse to fill the standard hosted runner. Don't remove installed tools.
+          test "$(df --output=avail -k "$RUNNER_TEMP" | tail -1)" -ge $((9 * 1024 * 1024))
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang pkg-config libcurl4-openssl-dev libicu-dev libxml2-dev libsqlite3-dev libedit-dev zlib1g-dev libncurses-dev
+          archive="$RUNNER_TEMP/swift.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 1800 \
+            https://download.swift.org/swift-6.4.4-release/ubuntu2404/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-ubuntu24.04.tar.gz \
+            --output "$archive"
+          echo "$SWIFT_ARCHIVE_SHA256  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/swift"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/swift" --strip-components=1
+          rm "$archive"
+          export PATH="$RUNNER_TEMP/swift/usr/bin:$PATH"
+          swift --version | tee "$RUNNER_TEMP/swift-version.log"
+          grep -F 'Swift version 6.4.4' "$RUNNER_TEMP/swift-version.log"
+          echo "$RUNNER_TEMP/swift/usr/bin" >> "$GITHUB_PATH"
+          # The pinned Loom checkout's stable Linux Rust toolchain.
+          grep -Fx 'channel = "1.100.0"' packages/Loom/Devkit/gpui/rust-toolchain.toml
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc --version
+          cargo --version
+          df -h "$RUNNER_TEMP"
+      - name: Build genuine locked loom_media library
+        run: |
+          set -euo pipefail
+          bash core-xprojects/loom-media/build.sh
+          test -s core-xprojects/loom-media/build/libloom_media.a
+          sha256sum core-xprojects/loom-media/build/libloom_media.a
+          scratch="$RUNNER_TEMP/tga-native-spm"
+          swift package --package-path packages/ImageDecodeXPC --scratch-path "$scratch" dump-package > "$RUNNER_TEMP/image-manifest.json"
+          python3 - <<'PY'
+          import json, os
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "image-manifest.json")) as f:
+              targets = {t["name"]: t["type"] for t in json.load(f)["targets"]}
+          assert targets.get("ImageDecodeService") == "executable", targets
+          assert targets.get("ImageDecodeProcessTests") == "test", targets
+          assert targets.get("ImageDecodeTIFF") == "regular", targets
+          assert targets.get("ImageDecodeTIFFTests") == "test", targets
+          print("Actual SwiftPM helper and test target present")
+          PY
+      - name: Run real confined helper candidate, exact test suite
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          scratch="$RUNNER_TEMP/tga-native-spm"
+          swift test --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
+            --filter 'AnimatedPictureProcessTests|ImageDecodeProcessTests|TruevisionTargaProcessTests' --xunit-output "$RUNNER_TEMP/tga-candidate.xml" 2>&1 | tee "$RUNNER_TEMP/tga-candidate.log"
+          python3 - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          test_dir = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests")
+          expected_by_file = {"AnimatedPictureProcessTests.swift":["testEveryFrameHasItsPixelsAndDelayInOrderBackwardsAndWithoutASession","testSessionsAreIndependentLimitedAndFreedWhenTheyEnd","testAnEndedSessionGivesItsMemoryBack","testAFilmThatCanNeverFitIsRefusedAndNotBusyForEver","testFramesAreConvertedToDisplayP3","testAFilmTooLargeToConvertIsRefusedAndStaysOpenWithoutTheMemoryForOpening","testOnlyOpeningAFilmNeedsTheMemoryForOpening","testOpenGIFsGiveTheMemoryForOpeningBack","testFilmsWaitingForMemoryDontBlockEachOther","testLongFilmsArePlayedAndFilmsOverTheLimitsAreRefused","testAWebPWithOneFrameIsShownLikeAnyOther","testCutAndDamagedFilmsNeverBecomeAStillPicture","testACancelledRequestAndAKilledHelperDontLoseTheFilm","testIdleWebPSessionsMakeRoom"],"ImageDecodeProcessTests.swift":["testPicturesComeThroughTheClient","testPicturesConvertToDisplayP3AndKeepTheDefaultBytes","testStickerOutlineUsesTheRequestedDisplayColorSpace","testAnUnknownColorSpaceProfileIsRefusedByTheHelper","testUnsupportedFormatsWithDisplayP3AreRefusedCleanly","testPicturesAreTurnedAndScaledAsAsked","testWindowsBitmapsThroughTheClient","testBitmapThumbnailRespectsPixelLimitsAndRowOrder","testBitmapBoundsAndFormatRestrictions","testCompressedBitmapRowsAndSkippedPixels","testCompressedBitmapBoundsAndRecovery","testBitmapLockdownPersistsInTheHelper","testEveryPageOfATIFFComesThroughTheClient","testAFaxWithUnequalResolutionGetsItsShape","testALargeTIFFIsScaledStripByStrip","testStickerOutlinesAreDrawn","testRefusedAndDamagedPicturesAreNotRememberedAndTheHelperKeepsRunning","testPicturesDecodedTogetherKeepTheirOwnPixelsWithinOneHelper","testAKilledHelperIsReplacedAndThePictureArrives"],"PictureSample.swift":[],"TruevisionTargaProcessTests.swift":["testTGAFileThroughConfinedHelper","testTGAGrayscaleAndPackedRGB555ThroughConfinedHelper","testTGARejectsDamagedAndAmbiguousFiles","testTGALockdownPersistsInTheHelper"]}
+          stock_by_file = {"AnimatedPictureProcessTests.swift":["testEveryFrameHasItsPixelsAndDelayInOrderBackwardsAndWithoutASession","testSessionsAreIndependentLimitedAndFreedWhenTheyEnd","testAnEndedSessionGivesItsMemoryBack","testAFilmThatCanNeverFitIsRefusedAndNotBusyForEver","testFramesAreConvertedToDisplayP3","testAFilmTooLargeToConvertIsRefusedAndStaysOpenWithoutTheMemoryForOpening","testOnlyOpeningAFilmNeedsTheMemoryForOpening","testOpenGIFsGiveTheMemoryForOpeningBack","testFilmsWaitingForMemoryDontBlockEachOther","testLongFilmsArePlayedAndFilmsOverTheLimitsAreRefused","testAWebPWithOneFrameIsShownLikeAnyOther","testCutAndDamagedFilmsNeverBecomeAStillPicture","testACancelledRequestAndAKilledHelperDontLoseTheFilm","testIdleWebPSessionsMakeRoom"],"ImageDecodeProcessTests.swift":["testPicturesComeThroughTheClient","testPicturesConvertToDisplayP3AndKeepTheDefaultBytes","testStickerOutlineUsesTheRequestedDisplayColorSpace","testAnUnknownColorSpaceProfileIsRefusedByTheHelper","testUnsupportedFormatsWithDisplayP3AreRefusedCleanly","testPicturesAreTurnedAndScaledAsAsked","testWindowsBitmapsThroughTheClient","testBitmapThumbnailRespectsPixelLimitsAndRowOrder","testBitmapBoundsAndFormatRestrictions","testCompressedBitmapRowsAndSkippedPixels","testCompressedBitmapBoundsAndRecovery","testBitmapLockdownPersistsInTheHelper","testEveryPageOfATIFFComesThroughTheClient","testAFaxWithUnequalResolutionGetsItsShape","testALargeTIFFIsScaledStripByStrip","testStickerOutlinesAreDrawn","testRefusedAndDamagedPicturesAreNotRememberedAndTheHelperKeepsRunning","testPicturesDecodedTogetherKeepTheirOwnPixelsWithinOneHelper","testAKilledHelperIsReplacedAndThePictureArrives"],"PictureSample.swift":[]}
+          test_dir = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests")
+          assert {p.name for p in test_dir.glob("*.swift")} == set(expected_by_file), sorted(p.name for p in test_dir.glob("*.swift"))
+          expected = [n for names in expected_by_file.values() for n in names]
+          assert len(expected) == len(set(expected)) and expected
+          assert all(set(names).issubset(expected_by_file[file]) for file,names in stock_by_file.items()), stock_by_file
+          assert len(stock_by_file["AnimatedPictureProcessTests.swift"]) >= 14 and expected_by_file["AnimatedPictureProcessTests.swift"] == stock_by_file["AnimatedPictureProcessTests.swift"]
+          for file, names in expected_by_file.items():
+              observed = re.findall(r"^\s*func (test\w+)\(", (test_dir / file).read_text(), re.M)
+              assert observed == names, (file, observed, names)
+          root = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "tga-candidate.xml")
+          cases = list(root.iter("testcase"))
+          names = [re.split(r"[./]", case.attrib["name"])[-1] for case in cases]
+          assert len(names) == len(expected) and set(names) == set(expected), names
+          assert all(case.find("failure") is None and case.find("error") is None and case.find("skipped") is None for case in cases)
+          print(f"CANDIDATE: {len(cases)}/{len(expected)} actual ImageDecode process tests passed (including animated GIF/WebP) (none skipped)")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"### Candidate: {len(cases)}/{len(expected)} actual ImageDecode process tests passed (including animated GIF/WebP) (none skipped)\n\n")
+          PY
+      - name: Rebuild exact old production with the same regression source
+        run: |
+          set -euo pipefail
+          # Keep only the candidate's test file for the old-vs-new regression.
+          # Rebuild the same scratch dir, reusing unchanged real dependencies.
+          # Every changed path except the exact process regression source goes
+          # back to stock. No product compatibility changes or test weakening.
+          git restore --source="$BASE_SHA" --worktree -- \
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift \
+            packages/ImageDecodeXPC/Sources/ImageDecodeService/TruevisionTarga.swift
+          python3 - <<'PY'
+          import os, subprocess
+          expected = ["packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/TruevisionTargaProcessTests.swift"]
+          result = subprocess.check_output(["git", "diff", "--name-only", os.environ["BASE_SHA"]], text=True)
+          assert sorted(result.splitlines()) == expected, result
+          PY
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM_SHA"
+          sha256sum --check <<'HASHES'
+          0583bd6027ebabb9659ea6de5e7948d89f52cdec6439bf88d11960df4ede5b27  .gitmodules
+          6b56e5b5a31081d46a4b7c6d503c11235f37499486294c77753f8d25af0c520d  Resources/data/builtin-wallpaper-svg
+          10dc05bb98cf8ae9291b086645c4ba6aa35cfeb2cddd0be72062b4914f90d52a  core-xprojects/loom-media/build.sh
+          7cb72a53e85c6de83f531fed834ff206ca38192e196530713506e9a7f0a5b6c7  packages/ImageDecodeXPC/Package.swift
+          c3fdee31a72c10e890e34507761822ebd63c6797027f2b4b61e021165c3e10cf  packages/ImageDecodeXPC/Sources/ImageDecodeService/PortableImageDecodeService.swift
+          c5040e34bba7011a003e590c080a5097347a24bbe19e88ee156816b6a20c99b9  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/AnimatedPictureProcessTests.swift
+          fa2e88f7cb204fd995b8fac5e53d986559c9e262ad516f6ae6c0413d142c0eea  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/ImageDecodeProcessTests.swift
+          79c913410d7a0e511adf9decbca2b133dd83eaba1c39c4a7ea1ac3c6e01d2728  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/PictureSample.swift
+          d5a773d2397cca8fab49aba24bbf221a5010e04e4d898fba306d0d25cf8bb6ba  packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/TruevisionTargaProcessTests.swift
+          HASHES
+          scratch="$RUNNER_TEMP/tga-native-spm"
+          swift test --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
+            --filter ImageDecodeProcessTests.testPicturesComeThroughTheClient --xunit-output "$RUNNER_TEMP/tga-baseline-control.xml" 2>&1 | tee "$RUNNER_TEMP/tga-baseline-control.log"
+          # First the old helper must pass an existing positive control. A build or
+          # sandbox failure is not an accepted baseline regression.
+          if swift test --skip-build --package-path packages/ImageDecodeXPC --scratch-path "$scratch" \
+            -c release -Xswiftc -enable-testing --jobs 2 --parallel --num-workers 1 \
+            --filter TruevisionTargaProcessTests.testTGAFileThroughConfinedHelper --xunit-output "$RUNNER_TEMP/tga-baseline-regression.xml" 2>&1 | tee "$RUNNER_TEMP/tga-baseline-regression.log"; then
+            echo "Baseline unexpectedly decoded TGA; regression not reproduced" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 1
+          fi
+          python3 - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          directory = Path(os.environ["RUNNER_TEMP"])
+          def case(file, expected):
+              cases = list(ET.parse(directory / file).iter("testcase"))
+              assert len(cases) == 1, cases
+              result = cases[0]
+              assert re.split(r"[./]", result.attrib["name"])[-1] == expected, result.attrib
+              assert result.find("skipped") is None and result.find("error") is None
+              return result
+          control = case("tga-baseline-control.xml", "testPicturesComeThroughTheClient")
+          assert control.find("failure") is None
+          regression = case("tga-baseline-regression.xml", "testTGAFileThroughConfinedHelper")
+          failures = regression.findall("failure")
+          assert len(failures) == 1
+          detail = ET.tostring(failures[0], encoding="unicode")
+          log = (directory / "tga-baseline-regression.log").read_text()
+          assert "XCTUnwrap" in detail or "XCTUnwrap" in log, (detail, log)
+          test_source = Path("packages/ImageDecodeXPC/Tests/ImageDecodeProcessTests/TruevisionTargaProcessTests.swift").read_text(encoding="utf-8")
+          expected_line = 62
+          assert "let probe = try XCTUnwrap(decode(client, data, ImageDecodeOptions(probeOnly: true)).result)" in test_source.splitlines()[expected_line - 1], expected_line
+          location = re.compile(r"TruevisionTargaProcessTests\.swift(?::" + str(expected_line) + r"(?::|\b)|\(" + str(expected_line) + r"\))")
+          assert any(location.search(line) and "XCTUnwrap" in line for line in log.splitlines()), log
+          assert "non-nil" in detail or "non-nil" in log, (detail, log)
+          print("BASELINE: existing picture control passed and TGA failed at XCTUnwrap as expected")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("### Baseline: existing confined picture control passed; TGA regression failed at exact candidate source XCTUnwrap (expected)\n\n")
+              f.write("Linux native helper only. Mac ImageIO comparison and signed app behavior are not covered.\n")
+          PY
