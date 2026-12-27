@@ -1,3 +1,4 @@
+import contextlib
 import io
 import os
 import subprocess
@@ -28,12 +29,13 @@ class Requirements(unittest.TestCase):
             (self.root / name).touch()
 
     def check(self, system="Linux", engine="engine", programs=lambda name: name, libraries=lambda name: True, release=None, rebuild=True):
-        def answer(*command):
-            if command[0] == "pkg-config":
-                return "" if libraries(command[-1]) else None
-            return VERSIONS.get(command[0])
+        def pkg_config(command, *, capture_output):
+            self.assertEqual(command[:2], ["pkg-config", "--exists"])
+            return subprocess.CompletedProcess(command, 0 if libraries(command[-1]) else 1)
 
-        with mock.patch.object(requirements.shutil, "which", programs), mock.patch.object(requirements, "answer", answer), mock.patch.object(requirements, "distribution", lambda: release or {}):
+        probe = mock.patch.object(subprocess, "run", pkg_config) if system == "Linux" else contextlib.nullcontext()
+        with probe, mock.patch.object(requirements.shutil, "which", programs), mock.patch.object(requirements, "answer", lambda tool, *_: VERSIONS.get(tool)), \
+             mock.patch.object(requirements, "distribution", lambda: release or {}):
             try:
                 calls, ffmpeg = ([self.root / "calls"], [self.root / "ffmpeg"]) if rebuild else ([], [])
                 requirements.check(self.root, system, self.root / engine, calls, ffmpeg)
@@ -56,8 +58,12 @@ class Requirements(unittest.TestCase):
 
     def test_everything_that_is_missing_is_named_at_once(self):
         message = self.check(engine="nowhere", programs=lambda name: None, libraries=lambda name: False)
-        for part in ("git is not on PATH", "swift is not on PATH", "cargo is not on PATH", "rustup is not on PATH", "cc, ", "clang-18", "gperf", "pkg-config", "libxkbcommon-x11-dev", "libxtst-dev", "the engine is not staged"):
+        for part in ("git is not on PATH", "swift is not on PATH", "cargo is not on PATH", "rustup is not on PATH", "cc, ", "clang-18", "gperf", "pkg-config", "pkg-config is not on PATH; after installing it, check development files for:", "xkbcommon-x11", "xtst", "the engine is not staged"):
             self.assertIn(part, message)
+        self.assertNotIn("missing development files:", message)
+        message = self.check(programs=lambda name: name if name == "pkg-config" else None, libraries=lambda name: False, release={"ID": "debian"})
+        for package in ("libxkbcommon-x11-dev", "libxtst-dev"):
+            self.assertIn(package, message)
 
     def test_webkit_is_needed_on_linux_even_with_prebuilt_calls(self):
         missing = lambda name: not name.startswith("webkit2gtk")
